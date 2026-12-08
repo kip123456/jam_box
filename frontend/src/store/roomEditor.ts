@@ -8,6 +8,7 @@ import type {
   RoomDetailWithTracks,
   Track,
 } from "@/api/editor";
+import type { YjsActions } from "@/hooks/useYjsRoom";
 
 /** 撤销栈最大深度 */
 const MAX_HISTORY = 50;
@@ -18,6 +19,8 @@ export const BPM_MAX = 240;
 export const TICKS_PER_BEAT = 480;
 /** 钢琴卷帘默认 16 拍（4 小节）画布 */
 export const DEFAULT_TOTAL_BEATS = 16;
+/** 协同模式下新建轨道的默认颜色（与后端 DEFAULT_COLOR 一致） */
+const DEFAULT_TRACK_COLOR = "#3b82f6";
 
 type Snapshot = Track[];
 
@@ -142,6 +145,9 @@ interface RoomEditorState {
   future: Snapshot[];
   /** AI 编曲/修复的预览内容，接受后清空；null 表示无预览 */
   previewTracks: PreviewTrack[] | null;
+  /** 协同模式下的 Yjs 动作（由 useYjsRoom 注入）；null 表示走 REST */
+  yjsActions: YjsActions | null;
+  setYjsActions: (actions: YjsActions | null) => void;
 
   loadRoom: (roomId: string) => Promise<void>;
   /** 结束合奏后本地同步房间状态，无需重新拉取 */
@@ -185,6 +191,7 @@ export const useRoomEditorStore = create<RoomEditorState>((set, get) => ({
   future: [],
   previewTracks: null,
   restTracks: [],
+  yjsActions: null,
 
   loadRoom: async (roomId) => {
     set({ loading: true, error: "", roomId });
@@ -249,11 +256,14 @@ export const useRoomEditorStore = create<RoomEditorState>((set, get) => ({
       future: [],
       previewTracks: null,
       restTracks: [],
+      yjsActions: null,
     }),
 
   selectTrack: (trackId) => set({ selectedTrackId: trackId }),
 
   setPreviewTracks: (tracks) => set({ previewTracks: tracks }),
+
+  setYjsActions: (actions) => set({ yjsActions: actions }),
 
   setBpm: (bpm) => {
     if (!Number.isFinite(bpm)) return;
@@ -271,14 +281,24 @@ export const useRoomEditorStore = create<RoomEditorState>((set, get) => ({
   setPlaying: (playing) => set({ isPlaying: playing }),
 
   addTrack: async (instrumentType) => {
-    const { room, tracks } = get();
+    const { room, tracks, yjsActions } = get();
     if (!room) return;
     const meta = editorApi.INSTRUMENT_META[instrumentType];
     const sameTypeCount = tracks.filter((track) => track.instrumentType === instrumentType).length;
-    const track = await editorApi.createTrack(room.id, {
-      name: `${meta.label} ${sameTypeCount + 1}`,
-      instrumentType,
-    });
+    const name = `${meta.label} ${sameTypeCount + 1}`;
+
+    // 协同模式：轨道必须写进 Yjs，否则会被 yjsToTracks 覆盖
+    if (yjsActions) {
+      yjsActions.addTrack({
+        name,
+        instrumentType,
+        color: DEFAULT_TRACK_COLOR,
+        notes: [],
+      });
+      return;
+    }
+
+    const track = await editorApi.createTrack(room.id, { name, instrumentType });
     set((state) => ({
       tracks: [...state.tracks, track],
       selectedTrackId: track.id,
@@ -288,6 +308,12 @@ export const useRoomEditorStore = create<RoomEditorState>((set, get) => ({
   renameTrack: async (trackId, name) => {
     const trimmed = name.trim();
     if (!trimmed) return;
+
+    if (get().yjsActions) {
+      get().yjsActions!.updateTrack(trackId, { name: trimmed });
+      return;
+    }
+
     const updated = await editorApi.updateTrack(trackId, { name: trimmed });
     set((state) => ({
       tracks: state.tracks.map((track) =>
@@ -299,6 +325,12 @@ export const useRoomEditorStore = create<RoomEditorState>((set, get) => ({
   toggleTrackFlag: async (trackId, flag) => {
     const track = get().tracks.find((item) => item.id === trackId);
     if (!track) return;
+
+    if (get().yjsActions) {
+      get().yjsActions!.updateTrack(trackId, { [flag]: !track[flag] });
+      return;
+    }
+
     const updated = await editorApi.updateTrack(trackId, { [flag]: !track[flag] });
     set((state) => ({
       tracks: state.tracks.map((item) =>
@@ -308,6 +340,14 @@ export const useRoomEditorStore = create<RoomEditorState>((set, get) => ({
   },
 
   removeTrack: async (trackId) => {
+    const { yjsActions } = get();
+
+    // 协同模式下 SQLite 删除不会影响 Yjs，轨道会被重新渲染出来
+    if (yjsActions) {
+      yjsActions.removeTrack(trackId);
+      return;
+    }
+
     await editorApi.deleteTrack(trackId);
     set((state) => {
       const tracks = state.tracks.filter((track) => track.id !== trackId);

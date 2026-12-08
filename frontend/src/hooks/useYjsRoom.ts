@@ -33,6 +33,10 @@ export interface YjsActions {
   replaceTrackNotes: (trackId: string, notes: Omit<Note, "id" | "trackId">[]) => void;
   /** 新增一条完整轨道（AI 编曲预览接受时用） */
   addTrack: (track: AiTrack) => void;
+  /** 删除整条轨道（含音符） */
+  removeTrack: (trackId: string) => void;
+  /** 更新轨道属性（name / solo / mute / position） */
+  updateTrack: (trackId: string, updates: Partial<Pick<Track, "name" | "solo" | "mute" | "position">>) => void;
 }
 
 export interface UseYjsRoomResult {
@@ -405,6 +409,25 @@ export function useYjsRoom(roomId: string | null): UseYjsRoomResult {
       ytrack.set("notes", toYNotes(track.notes));
 
       ytracks.set(trackId, ytrack);
+    },
+
+    removeTrack: (trackId) => {
+      const doc = docRef.current;
+      if (!doc || !syncedRef.current) return;
+
+      doc.getMap("tracks").delete(trackId);
+    },
+
+    updateTrack: (trackId, updates) => {
+      const doc = docRef.current;
+      if (!doc || !syncedRef.current) return;
+
+      const ytrack = doc.getMap("tracks").get(trackId);
+      if (!(ytrack instanceof Y.Map)) return;
+
+      for (const [key, value] of Object.entries(updates)) {
+        if (value !== undefined) ytrack.set(key, value);
+      }
     },
   };
 

@@ -52,6 +52,13 @@ export default function RoomDetail() {
   // 接入协同 hook（Socket.IO + Yjs）；已结束房间不连接
   const { yjsActions } = useYjsRoom(isEnded ? null : roomId ?? null);
 
+  // 协同模式：轨道的增删改也必须写 Yjs，否则会被 yjsToTracks 覆盖
+  const setEditorYjsActions = useRoomEditorStore((state) => state.setYjsActions);
+  useEffect(() => {
+    setEditorYjsActions(readOnly ? null : yjsActions);
+    return () => setEditorYjsActions(null);
+  }, [readOnly, yjsActions, setEditorYjsActions]);
+
   const setAiYjsActions = useAiStore((state) => state.setYjsActions);
   useEffect(() => {
     setAiYjsActions(
