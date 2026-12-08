@@ -1,5 +1,5 @@
 ﻿import http from "k6/http";
-import { check } from "k6";
+import { check, sleep } from "k6";
 import { BASE_URL, authHeaders, bearer, expectOk, parseData } from "./k6lib.js";
 
 export const INSTRUMENTS = ["piano", "guitar", "bass", "drums"];
@@ -114,16 +114,38 @@ export function bulkDeleteNotes(token, trackId, noteIds) {
   return parseData(res);
 }
 
+/** 乐理问答（异步）：提交任务拿 jobId，再轮询直到 success/failed */
 export function askAi(token, question) {
-  const res = http.post(`${BASE_URL}/api/v1/ai/ask`, JSON.stringify({ question }), {
+  const submit = http.post(`${BASE_URL}/api/v1/ai/ask`, JSON.stringify({ question }), {
     headers: authHeaders(token),
     tags: { name: "POST /ai/ask" },
   });
-  expectOk(res, "POST /ai/ask", (r) => {
-    const body = parseData(r);
-    return Boolean(body) && typeof body.answer === "string" && body.answer.length > 0;
-  });
-  return res;
+  expectOk(submit, "POST /ai/ask", (r) => typeof parseData(r)?.jobId === "string");
+  const jobId = parseData(submit)?.jobId;
+  if (!jobId) return submit;
+
+  const maxPolls = Number(__ENV.ASK_MAX_POLLS || 40);
+  const pollIntervalMs = Number(__ENV.ASK_POLL_INTERVAL_MS || 300);
+  for (let i = 0; i < maxPolls; i += 1) {
+    const poll = http.get(`${BASE_URL}/api/v1/ai/ask/${jobId}`, {
+      headers: authHeaders(token),
+      tags: { name: "GET /ai/ask/:jobId" },
+    });
+    expectOk(poll, "GET /ai/ask/:jobId", (r) => Boolean(parseData(r)) && typeof parseData(r).status === "string");
+    const status = parseData(poll)?.status;
+    if (status === "success") {
+      expectOk(poll, "POST /ai/ask 结果", (r) => {
+        const result = parseData(r)?.result;
+        return Boolean(result) && typeof result.answer === "string" && result.answer.length > 0;
+      });
+      return poll;
+    }
+    if (status === "failed") {
+      return poll;
+    }
+    sleep(pollIntervalMs / 1000);
+  }
+  return submit;
 }
 
 export function checkScore(token, tracks) {

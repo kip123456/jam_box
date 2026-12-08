@@ -75,9 +75,14 @@ export async function getComposeJob(jobId: string): Promise<AiJob<ComposeResult>
   return (await client.get(`/ai/compose/${jobId}`)) as unknown as AiJob<ComposeResult>;
 }
 
-/** POST /ai/ask：乐理问答（同步） */
-export async function askQuestion(question: string): Promise<AskResult> {
-  return (await client.post("/ai/ask", { question })) as unknown as AskResult;
+/** POST /ai/ask：提交乐理问答任务 */
+export async function submitAsk(question: string): Promise<{ jobId: string }> {
+  return (await client.post("/ai/ask", { question })) as unknown as { jobId: string };
+}
+
+/** GET /ai/ask/:jobId：轮询乐理问答任务 */
+export async function getAskJob(jobId: string): Promise<AiJob<AskResult>> {
+  return (await client.get(`/ai/ask/${jobId}`)) as unknown as AiJob<AskResult>;
 }
 
 /** POST /ai/check：乐谱检查（同步，纯规则） */

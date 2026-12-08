@@ -20,7 +20,7 @@ import { createApp } from "../../backend/src/index";
 import prisma from "../../backend/src/lib/prisma";
 import { LLMError } from "../../backend/src/lib/llm";
 import { registerHandler } from "../../backend/src/queues/handlers";
-import { composeHandler, fixHandler } from "../../backend/src/queues/handlers/aiHandlers";
+import { composeHandler, fixHandler, askHandler } from "../../backend/src/queues/handlers/aiHandlers";
 import { runJob } from "../../backend/src/queues/worker";
 
 const request = supertest(createApp());
@@ -86,6 +86,7 @@ beforeAll(() => {
   // registerAll() 内部用 CJS require 懒注册，vitest ESM 下直接注册更稳
   registerHandler("ai-compose", composeHandler);
   registerHandler("ai-fix", fixHandler);
+  registerHandler("ai-ask", askHandler);
 });
 
 beforeEach(async () => {
@@ -108,8 +109,8 @@ afterAll(async () => {
   await prisma.$disconnect();
 });
 
-describe("POST /api/v1/ai/ask LLM 兜底", () => {
-  it("知识库未命中时走 LLM：source=llm 且透传问题", async () => {
+describe("POST /api/v1/ai/ask LLM 兜底（异步）", () => {
+  it("提交任务立即返回 jobId，不在请求链路内调用 LLM", async () => {
     const { token } = await registerAndLogin(PLAYER);
     mocks.generate.mockResolvedValue("红烧肉要小火慢炖，收汁前加盐。你想了解哪种做法？");
 
@@ -119,8 +120,35 @@ describe("POST /api/v1/ai/ask LLM 兜底", () => {
       .send({ question: "怎么做红烧肉好吃" });
 
     expect(res.status).toBe(200);
-    expect(res.body.data.source).toBe("llm");
-    expect(res.body.data.answer).toContain("红烧肉");
+    expect(res.body.code).toBe(0);
+    expect(typeof res.body.data.jobId).toBe("string");
+    // 提交阶段未触发 LLM 调用
+    expect(mocks.generate).not.toHaveBeenCalled();
+
+    const job = await prisma.job.findUniqueOrThrow({ where: { id: res.body.data.jobId } });
+    expect(job.type).toBe("ai-ask");
+    expect(job.status).toBe("pending");
+    expect((job.payload as { question: string; userId: string }).question).toBe("怎么做红烧肉好吃");
+  });
+
+  it("知识库未命中时走 LLM：执行后 job success，source=llm 且透传问题", async () => {
+    const { token } = await registerAndLogin(PLAYER);
+    mocks.generate.mockResolvedValue("红烧肉要小火慢炖，收汁前加盐。你想了解哪种做法？");
+
+    const created = await request
+      .post(`${BASE}/ask`)
+      .set(auth(token))
+      .send({ question: "怎么做红烧肉好吃" });
+    const jobId = created.body.data.jobId as string;
+
+    await runJob(jobId);
+
+    const res = await request.get(`${BASE}/ask/${jobId}`).set(auth(token));
+    expect(res.status).toBe(200);
+    expect(res.body.data.status).toBe("success");
+    expect(res.body.data.error).toBeNull();
+    expect(res.body.data.result.source).toBe("llm");
+    expect(res.body.data.result.answer).toContain("红烧肉");
 
     expect(mocks.generate).toHaveBeenCalledTimes(1);
     const messages = mocks.generate.mock.calls[0][0] as Array<{ role: string; content: string }>;
@@ -128,19 +156,64 @@ describe("POST /api/v1/ai/ask LLM 兜底", () => {
     expect(messages[1]).toEqual({ role: "user", content: "怎么做红烧肉好吃" });
   });
 
-  it("LLM 调用失败：返回 503 通用文案，不泄露上游错误细节", async () => {
+  it("LLM 调用失败：job failed 且 error 为通用文案，不重试、不泄露上游细节", async () => {
     const { token } = await registerAndLogin(PLAYER);
     mocks.generate.mockRejectedValue(new LLMError("LLM 服务返回 500; upstream detail sk-live-key"));
 
-    const res = await request
+    const created = await request
       .post(`${BASE}/ask`)
       .set(auth(token))
       .send({ question: "怎么做红烧肉好吃" });
+    const jobId = created.body.data.jobId as string;
 
-    expect(res.status).toBe(503);
-    expect(res.body).toEqual({ code: 503, msg: "AI 服务暂不可用，请稍后再试", data: null });
-    expect(res.body.msg).not.toContain("500");
-    expect(res.body.msg).not.toContain("sk-live-key");
+    await runJob(jobId);
+
+    const res = await request.get(`${BASE}/ask/${jobId}`).set(auth(token));
+    expect(res.status).toBe(200);
+    expect(res.body.data.status).toBe("failed");
+    expect(res.body.data.result).toBeNull();
+    const error = res.body.data.error as string;
+    expect(error).toBe("AI 服务暂不可用，请稍后再试");
+    expect(error).not.toContain("500");
+    expect(error).not.toContain("sk-live-key");
+
+    // 不可重试：retryCount 保持 0，不会回退到 pending
+    const job = await prisma.job.findUniqueOrThrow({ where: { id: jobId } });
+    expect(job.retryCount).toBe(0);
+    expect(job.status).toBe("failed");
+  });
+
+  it("未配置 LLM（provider=null）：job failed 且不重试", async () => {
+    mocks.getProvider.mockReturnValue(null);
+    const { token } = await registerAndLogin(PLAYER);
+
+    const created = await request
+      .post(`${BASE}/ask`)
+      .set(auth(token))
+      .send({ question: "怎么做红烧肉好吃" });
+    const jobId = created.body.data.jobId as string;
+
+    await runJob(jobId);
+
+    const job = await prisma.job.findUniqueOrThrow({ where: { id: jobId } });
+    expect(job.status).toBe("failed");
+    expect(job.retryCount).toBe(0);
+    expect(job.error).toBe("AI 服务暂不可用，请稍后再试");
+  });
+
+  it("其他用户轮询他人问答任务返回 404", async () => {
+    const player = await registerAndLogin(PLAYER);
+    const other = await registerAndLogin({ username: "llm_player_02", password: "Passw0rd123" });
+
+    const created = await request
+      .post(`${BASE}/ask`)
+      .set(auth(player.token))
+      .send({ question: "怎么做红烧肉好吃" });
+    const jobId = created.body.data.jobId as string;
+
+    const res = await request.get(`${BASE}/ask/${jobId}`).set(auth(other.token));
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ code: 404, msg: "任务不存在", data: null });
   });
 });
 
