@@ -151,6 +151,25 @@ describe("POST /api/v1/rooms/:roomId/tracks 创建轨道", () => {
     expect(valid.body.data.color).toBe("#FF8800");
   });
 
+  it("缺少 name 与缺少 instrumentType 各返回 400（必填校验）", async () => {
+    const owner = await registerAndLogin(OWNER);
+    const room = await createRoom(owner.token);
+
+    const noName = await createTrack(owner.token, room.id, { instrumentType: "piano" });
+    expect(noName.status).toBe(400);
+    expect(noName.body).toEqual({
+      code: 400,
+      msg: "轨道名长度必须在 1-50 字符之间",
+      data: null,
+    });
+
+    const noInstrument = await createTrack(owner.token, room.id, { name: "钢琴" });
+    expect(noInstrument.status).toBe(400);
+    expect(noInstrument.body).toEqual({ code: 400, msg: "不支持的乐器类型", data: null });
+
+    expect(await prisma.track.count()).toBe(0);
+  });
+
   it("非房间成员创建返回 403「不是房间成员」，未登录返回 401", async () => {
     const owner = await registerAndLogin(OWNER);
     const stranger = await registerAndLogin(STRANGER);
@@ -335,6 +354,35 @@ describe("PUT /api/v1/tracks/:trackId 更新轨道", () => {
       .send({ position: -1 });
     expect(badPosition.status).toBe(400);
     expect(badPosition.body.msg).toBe("position 不能为负数");
+  });
+
+  it("solo / mute 非布尔值、position 非整数、name 超长返回 400（类型边界）", async () => {
+    const owner = await registerAndLogin(OWNER);
+    const room = await createRoom(owner.token);
+    const track = await createTrack(owner.token, room.id, {
+      name: "钢琴",
+      instrumentType: "piano",
+    });
+    const url = `${TRACKS}/${track.body.data.id}`;
+
+    const cases: Array<{ body: Record<string, unknown>; msg: string }> = [
+      { body: { solo: "true" }, msg: "solo 必须为布尔值" },
+      { body: { mute: 1 }, msg: "mute 必须为布尔值" },
+      { body: { position: 1.5 }, msg: "position 必须为整数" },
+      { body: { name: "" }, msg: "轨道名长度必须在 1-50 字符之间" },
+      { body: { name: "x".repeat(51) }, msg: "轨道名长度必须在 1-50 字符之间" },
+    ];
+
+    for (const { body, msg } of cases) {
+      const res = await request.put(url).set(auth(owner.token)).send(body);
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ code: 400, msg, data: null });
+    }
+
+    const stored = await prisma.track.findUnique({ where: { id: track.body.data.id } });
+    expect(stored?.solo).toBe(false);
+    expect(stored?.mute).toBe(false);
+    expect(stored?.position).toBe(0);
   });
 });
 

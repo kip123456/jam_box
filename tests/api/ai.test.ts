@@ -195,6 +195,53 @@ describe("GET /api/v1/ai/compose/:jobId 轮询编曲任务", () => {
     expect(res.body.data.result).toBeNull();
     expect(res.body.data.error).toBeNull();
   });
+
+  // BUG：轮询接口只校验 jobId 格式，未校验任务归属。任意登录用户拿到
+  // （或猜到）他人的 jobId 即可读取别人的指令 / 生成结果，
+  // 与 /rooms/:roomId/export/job/:jobId 的归属校验不一致。
+  it("[BUG] 其他用户轮询他人编曲任务应返回 404，不应泄露任务内容", async () => {
+    const player = await registerAndLogin(PLAYER);
+    const other = await registerAndLogin(OTHER);
+    const roomId = await createRoom(player.token);
+    const created = await request
+      .post(`${BASE}/compose`)
+      .set(auth(player.token))
+      .send({ roomId, instruction: "加一段鼓点" });
+
+    const res = await request
+      .get(`${BASE}/compose/${created.body.data.jobId}`)
+      .set(auth(other.token));
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ code: 404, msg: "任务不存在", data: null });
+  });
+
+  // BUG：同 /ai/compose/:jobId，修复任务轮询同样缺少归属校验。
+  it("[BUG] 其他用户轮询他人修复任务应返回 404，不应泄露任务内容", async () => {
+    const player = await registerAndLogin(PLAYER);
+    const other = await registerAndLogin(OTHER);
+    const roomId = await createRoom(player.token);
+    const created = await request
+      .post(`${BASE}/fix`)
+      .set(auth(player.token))
+      .send({
+        roomId,
+        issues: [
+          {
+            code: "pitch-out-of-range",
+            trackName: "Piano 1",
+            message: "音高超出范围",
+          },
+        ],
+      });
+
+    const res = await request
+      .get(`${BASE}/fix/${created.body.data.jobId}`)
+      .set(auth(other.token));
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ code: 404, msg: "任务不存在", data: null });
+  });
 });
 
 describe("POST /api/v1/ai/ask 乐理问答", () => {
