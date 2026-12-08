@@ -23,6 +23,11 @@ export default defineConfig({
         replacement: path.resolve(testDir, "../backend/node_modules/yjs"),
       },
       {
+        // 根目录未安装 zod，公共函数用例复用 backend 的依赖校验 schema
+        find: /^zod$/,
+        replacement: path.resolve(testDir, "../backend/node_modules/zod"),
+      },
+      {
         // 前端源码使用 "@/..." 路径别名，单测共用同一套 vite alias
         find: /^@\/(.*)$/,
         replacement: path.resolve(testDir, "../frontend/src/$1"),
