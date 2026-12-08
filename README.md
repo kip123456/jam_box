@@ -93,3 +93,45 @@ JWT_SECRET=xxx LLM_API_KEY=xxx docker compose up --build
 ```
 
 脚本会先检查并补齐前置条件（Node 版本、三处依赖、子目录 `.env`、Prisma client），再调用 `node tests/run-tests.mjs`，**可重复运行**。依赖齐全时会自动跳过安装。
+
+### 运行性能测试（k6 压测）
+
+压测脚本在仓库根目录，需先安装 [k6](https://grafana.com/docs/k6/latest/set-up/install-k6/)（或把 `k6.exe` 放到 `C:\Program Files\k6\` / 加入 PATH）。脚本会按场景自动拉起后端与 mock LLM，**AI 场景全程不消耗真实 API Key**。
+
+```powershell
+.\bench.ps1 <scenario>    # Windows PowerShell
+./bench.sh <scenario>     # Linux / macOS / Git Bash
+```
+
+场景可选 `login | reads | writes | ai | mixed`（默认 `mixed`）。以下复现参数与 [reports/bench-01.md](reports/bench-01.md) 一致：
+
+```powershell
+# AI 场景（Mock LLM 固定延迟 13s）
+$env:START_BACKEND="1"; $env:BACKEND_URL="http://localhost:3905"; `
+$env:MOCK_LLM_LATENCY_MS="13000"; $env:RATE="3"; $env:DURATION="10s"; `
+$env:RAMP="5s"; $env:ACCOUNT_COUNT="6"; $env:P95_MS="14000"; `
+.\bench.ps1 ai
+
+# mixed 场景（同样 13s 慢 LLM）
+$env:START_BACKEND="1"; $env:BACKEND_URL="http://localhost:3906"; `
+$env:MOCK_LLM_LATENCY_MS="13000"; $env:RATE="3"; $env:DURATION="10s"; `
+$env:RAMP="5s"; $env:P95_MS="14000"; `
+.\bench.ps1 mixed
+```
+
+关键参数说明（`START_BACKEND=1` 表示用隔离库 `.bench.db` 临时起后端、跑完自动清理）：
+
+| 变量 | bench-01 取值 | 说明 |
+|---|---|---|
+| `BACKEND_URL` | `http://localhost:3905` / `3906` | 目标后端地址 |
+| `START_BACKEND` | `1` | 自动起隔离后端并清理 |
+| `MOCK_LLM_LATENCY_MS` | `13000` | Mock LLM 固定响应延迟 |
+| `RATE` | `3` | 每秒到达请求数（稳态速率） |
+| `DURATION` | `10s` | 稳态持续时长 |
+| `RAMP` | `5s` | 爬坡 / 降坡时长 |
+| `MAX_VUS` | `200` | 最大 VU（preAllocatedVUs 上限 50） |
+| `ACCOUNT_COUNT` | `6` / `10` | setup 阶段预置账号数 |
+| `P95_MS` | `14000` | p95 阈值（AI 场景放宽以匹配 13s 慢 LLM） |
+| `MAX_FAIL_RATE` | `0.01` | 失败率阈值 |
+
+原始压测输出保存在 `benchs/` 下（如 `benchs/report-ai.txt`、`benchs/report-mixed.txt`），完整结果分析见 `reports/bench.md`。
