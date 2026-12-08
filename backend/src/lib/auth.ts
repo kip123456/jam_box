@@ -5,6 +5,9 @@ import { config } from "../utils/env";
 /** bcrypt 成本因子（design 决策：12） */
 const BCRYPT_COST = 12;
 
+/** 签发/校验统一使用 HS256（不显式声明时若宿主环境配置变化会改变默认算法） */
+const JWT_ALGORITHM = "HS256";
+
 /** access token 有效期：15 分钟 */
 const ACCESS_TOKEN_EXPIRES_IN = "15m";
 
@@ -32,6 +35,7 @@ export async function comparePassword(plain: string, hash: string): Promise<bool
 /** 签发 access token（15 分钟） */
 export function signAccessToken(userId: string): string {
   return jwt.sign({ sub: userId, type: "access" }, config.jwtSecret, {
+    algorithm: JWT_ALGORITHM,
     expiresIn: ACCESS_TOKEN_EXPIRES_IN,
   });
 }
@@ -39,6 +43,7 @@ export function signAccessToken(userId: string): string {
 /** 签发 refresh token（7 天） */
 export function signRefreshToken(userId: string): string {
   return jwt.sign({ sub: userId, type: "refresh" }, config.jwtSecret, {
+    algorithm: JWT_ALGORITHM,
     expiresIn: REFRESH_TOKEN_EXPIRES_IN,
   });
 }
@@ -46,9 +51,12 @@ export function signRefreshToken(userId: string): string {
 /**
  * 校验 JWT 签名与有效期。
  * 过期抛 TokenExpiredError，签名/格式非法抛 JsonWebTokenError，由调用方映射为 401。
+ * 显式限定算法为 HS256，防止 alg 混淆（alg=none / 非 HS256 一律拒绝）。
  */
 export function verifyToken(token: string): TokenPayload {
-  const decoded = jwt.verify(token, config.jwtSecret);
+  const decoded = jwt.verify(token, config.jwtSecret, {
+    algorithms: [JWT_ALGORITHM],
+  });
 
   if (
     typeof decoded === "string" ||

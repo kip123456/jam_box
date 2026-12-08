@@ -280,3 +280,28 @@
   - **Token 传输**：Bearer 头 + WebSocket `auth` 字段的**语义正确**，但通道层全 `http/ws + 公共 STUN`（T1/T6）在**生产态直接违背 security.md**。
 - spec 层面共发现 4 处「文档与实现对不上」但**实现更合理**：refresh 过期 msg、refresh 承载位置、/me 孤儿 token 边界、token 轮换语义未落为验收断言 —— 均建议**修订 spec 而非改代码**。
 - 本轮**不修改任何源码/测试/spec**，问题清单（第六章）可直接作为后续 change 的输入。
+
+---
+
+## 九、修复记录（复审后实施，2026-12-08）
+
+> 本节由后续「修复其中符合的部分」任务追加。**audit 原文（一~八章）未做任何改动**，此处仅记录落地结果与未修复项的取舍理由。
+
+### 9.1 已修复
+
+| 编号 | 问题 | 改动 | 验证 |
+| --- | --- | --- | --- |
+| P0-b（部分） | 生产环境 API 通道允许明文 `http://`，JWT 全程明文传输 | [client.ts](file:///c:/Users/10031/code/jam_box/frontend/src/api/client.ts) 抽出 `resolveApiBaseUrl()`，`PROD && base.startsWith("http://")` 直接抛错，阻断明文通道启动；默认值保持 `http://localhost:3000`（仅开发态） | 新增 `tests/unit/api-client-config.test.ts` 5 条用例（https 放行 / http 拒绝 / 生产未配置拒绝 / 开发 http 放行 / 开发回退 localhost） |
+| 传输面加固 | `verifyToken` 未限定算法，默认接受签名算法的整个 HMAC 族（`alg=none` 已拒绝，但 HS512 等可被接受） | [auth.ts](file:///c:/Users/10031/code/jam_box/backend/src/lib/auth.ts) 新增 `JWT_ALGORITHM = "HS256"` 常量；`signAccessToken` / `signRefreshToken` / `verifyToken` 三处显式声明算法，`verify` 传 `algorithms: ["HS256"]`，拒绝 alg 混淆 | `tests/unit/auth-lib.test.ts` 新增 2 条用例（`alg=none` 拒绝、HS512 拒绝） |
+
+**回归结果**：`test.ps1` 全量 **32 个文件 / 391 个用例全部通过，0 失败**；`backend` 与 `frontend` 两侧 `tsc --noEmit` 均 exit 0。
+
+### 9.2 未修复（有意保留，需产品/架构决策）
+
+| 编号 | 问题 | 未修复理由 |
+| --- | --- | --- |
+| P0-a | refresh token 存 `localStorage`，`logout` 不吊销服务端令牌 | 迁 HttpOnly Cookie 需要后端新增 Set-Cookie + CSRF 防护 + 前端 `store/user.ts` 重构，属破坏性改造，超出「部分符合」范围；`client.ts` 已开 `credentials: true`，是现成落点 |
+| P1-a | refresh 无 `jti`、无轮换、换发后旧 refresh 仍可用 | 需新增 `RefreshToken` 表 + 迁移 + 轮换/重用检测逻辑；且 `tests/api/auth.test.ts` 现有断言（[旧 access token 仍可访问 me](file:///c:/Users/10031/code/jam_box/tests/api/auth.test.ts#L340-L350)）已把它固化，改动必须同步调整该断言，属行为变更 |
+| P1-b | `logout` 无服务端吊销端点 | 依赖 P0-a / P1-a 的状态化设计，单独加端点在无状态模型下无效 |
+| P0-b（剩余） | `ws://`、无 TURNS 的公共 STUN | 需部署侧提供 WSS/TURNS 服务与证书，属基础设施配置，非代码单点可修 |
+| P2 | refresh 过期 msg、refresh 承载位置、`/me` 孤儿 token 边界等 spec 措辞差异 | 报告已判定「实现更合理」，应修 spec 而非改代码，留给 spec 修订任务 |

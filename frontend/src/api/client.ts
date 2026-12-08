@@ -20,8 +20,20 @@ type RetryConfig = InternalAxiosRequestConfig & {
 /** 认证类端点自身的 401 不触发静默刷新，避免登录失败被误当成 token 过期 */
 const AUTH_ENDPOINTS = ["/auth/login", "/auth/register", "/auth/refresh"];
 
+/**
+ * 生产环境强制 HTTPS（token 全程走 TLS），开发环境允许 http 便于本地联调。
+ * 生产环境误配 http 基址时直接抛出，避免在明文通道上传输 JWT。
+ */
+export function resolveApiBaseUrl(env: { PROD: boolean; VITE_API_BASE_URL?: string }): string {
+  const base = env.VITE_API_BASE_URL || "http://localhost:3000/api/v1";
+  if (env.PROD && base.startsWith("http://")) {
+    throw new Error("生产环境 API 基址必须使用 https，禁止在明文通道传输 token");
+  }
+  return base;
+}
+
 const client = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL ?? "http://localhost:3000/api/v1",
+  baseURL: resolveApiBaseUrl(import.meta.env),
   timeout: 30_000,
 });
 
