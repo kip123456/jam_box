@@ -30,6 +30,13 @@ export const askSchema = z.object({
 
 export type AskInput = z.infer<typeof askSchema>;
 
+/** ai-ask 任务 payload 校验（question 复用 askSchema 规则，附带归属校验用 userId） */
+export const askPayloadSchema = askSchema.extend({
+  userId: z.string({ error: "userId 不能为空" }).min(1, "userId 不能为空"),
+});
+
+export type AskPayload = z.infer<typeof askPayloadSchema>;
+
 /** 乐谱检查/修复共用的音符结构（id 可选，未入库的音符没有 id） */
 const checkNoteSchema = z.object({
   id: z.string().optional(),

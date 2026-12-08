@@ -1,8 +1,14 @@
 import { z } from "zod";
-import { AIValidationError, getProvider } from "../../lib/llm";
+import { AskUnavailableError } from "../../lib/errors";
+import { search } from "../../lib/knowledge-base";
+import { AIValidationError, getProvider, LLMError, LLMOutputError } from "../../lib/llm";
 import { render } from "../../lib/prompts";
+import { askPayloadSchema } from "../../zod/ai";
 import { INSTRUMENT_TYPES } from "../../zod/track";
 import type { JobPayload, JobResult } from "../handlers";
+
+/** 知识库命中阈值：低于此分数说明匹配不可靠，转 LLM */
+const KB_HIT_THRESHOLD = 0.3;
 
 /** 是否处于开发/调试模式：仅此时允许把 LLM 原始输出写入 debug 日志 */
 function isDebugMode(): boolean {
@@ -166,4 +172,43 @@ export async function fixHandler(payload: JobPayload): Promise<JobResult> {
   console.log(`[ai-fix] 修复 ${result.tracks.length} 条轨道 / ${noteCount} 个音符（room ${input.roomId}）`);
 
   return { tracks: result.tracks };
+}
+
+/**
+ * ai-ask：乐理问答。
+ * 知识库命中（score >= 阈值）直接返回；未命中走 LLM。
+ * LLM 未配置或调用失败抛不可重试错误，任务直接 failed，不重试、不外泄上游细节。
+ */
+export async function askHandler(payload: JobPayload): Promise<JobResult> {
+  const input = askPayloadSchema.parse(payload);
+
+  const kb = search(input.question);
+  if (kb.score >= KB_HIT_THRESHOLD) {
+    return { answer: kb.answer, source: "knowledge-base" };
+  }
+
+  const provider = getProvider();
+  if (!provider) {
+    throw new AskUnavailableError();
+  }
+
+  let answer: string;
+  try {
+    answer = await provider.generate(
+      [
+        { role: "system", content: render("ai-ask", {}) },
+        { role: "user", content: input.question },
+      ],
+      { timeoutMs: 15_000, maxTokens: 1000 }
+    );
+  } catch (err) {
+    // LLM 超时/失败统一收敛为不可重试的友好文案，原始错误仅进服务端日志
+    if (err instanceof LLMError || err instanceof LLMOutputError) {
+      console.warn(`[ai-ask] LLM 调用失败: ${err.message}`);
+      throw new AskUnavailableError();
+    }
+    throw err;
+  }
+
+  return { answer, source: "llm" };
 }

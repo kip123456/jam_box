@@ -160,7 +160,8 @@ export const useAiStore = create<AiState>((set, get) => ({
     }));
 
     try {
-      const { answer } = await aiApi.askQuestion(trimmed);
+      const { jobId } = await aiApi.submitAsk(trimmed);
+      const { answer } = await pollJob(aiApi.getAskJob, jobId);
       set((state) => ({
         askLoading: false,
         askHistory: [...state.askHistory, { role: "assistant" as const, content: answer }].slice(-MAX_ASK_MESSAGES),

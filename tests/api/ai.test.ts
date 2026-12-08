@@ -2,6 +2,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import supertest from "supertest";
 import { createApp } from "../../backend/src/index";
 import prisma from "../../backend/src/lib/prisma";
+import { registerHandler } from "../../backend/src/queues/handlers";
+import { askHandler } from "../../backend/src/queues/handlers/aiHandlers";
+import { runJob } from "../../backend/src/queues/worker";
 
 // 测试环境未配置 LLM_*（setup.ts 不注入、.env 中为空），getProvider() 返回 null。
 // 本文件覆盖 AI 接口的鉴权 / 参数校验 / 房间权限 / 规则检查 / LLM 缺失降级路径。
@@ -35,6 +38,7 @@ beforeAll(() => {
   // 预期内的 4xx/5xx 会触发错误中间件打印堆栈，keep 测试输出干净
   vi.spyOn(console, "error").mockImplementation(() => undefined);
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  registerHandler("ai-ask", askHandler);
 });
 
 beforeEach(async () => {
@@ -237,7 +241,7 @@ describe("GET /api/v1/ai/compose/:jobId 轮询编曲任务", () => {
   });
 });
 
-describe("POST /api/v1/ai/ask 乐理问答", () => {
+describe("POST /api/v1/ai/ask 乐理问答（异步）", () => {
   it("未登录提问返回 401", async () => {
     const res = await request.post(`${BASE}/ask`).send({ question: "Cmaj7 是什么" });
 
@@ -254,27 +258,55 @@ describe("POST /api/v1/ai/ask 乐理问答", () => {
     expect(res.body.msg).toContain("question 不能为空");
   });
 
-  it("命中知识库：Cmaj7 是什么 → source=knowledge-base 且答案含组成音", async () => {
+  it("问题超过 500 字符返回 400（边界）", async () => {
     const { token } = await registerAndLogin(PLAYER);
+
+    const res = await request.post(`${BASE}/ask`).set(auth(token)).send({ question: "x".repeat(501) });
+
+    expect(res.status).toBe(400);
+    expect(res.body.msg).toContain("question 不能超过 500 字符");
+  });
+
+  it("提交成功：立即返回 jobId，job 落库且 payload 含 question 与 userId", async () => {
+    const { token, id } = await registerAndLogin(PLAYER);
 
     const res = await request.post(`${BASE}/ask`).set(auth(token)).send({ question: "Cmaj7 是什么" });
 
     expect(res.status).toBe(200);
-    expect(res.body.data.source).toBe("knowledge-base");
-    expect(res.body.data.answer).toContain("Cmaj7");
-    expect(res.body.data.answer).toContain("C、E、G、B");
+    expect(res.body.code).toBe(0);
+    expect(typeof res.body.data.jobId).toBe("string");
+
+    const job = await prisma.job.findUniqueOrThrow({ where: { id: res.body.data.jobId } });
+    expect(job.type).toBe("ai-ask");
+    expect(job.status).toBe("pending");
+    const payload = job.payload as { question: string; userId: string };
+    expect(payload.question).toBe("Cmaj7 是什么");
+    expect(payload.userId).toBe(id);
   });
 
-  it("知识库未命中且未配置 LLM：返回 503 友好提示", async () => {
+  it("命中知识库：执行后 job success，source=knowledge-base 且答案含组成音", async () => {
     const { token } = await registerAndLogin(PLAYER);
 
-    const res = await request
-      .post(`${BASE}/ask`)
-      .set(auth(token))
-      .send({ question: "怎么做红烧肉好吃" });
+    const created = await request.post(`${BASE}/ask`).set(auth(token)).send({ question: "Cmaj7 是什么" });
+    const jobId = created.body.data.jobId as string;
 
-    expect(res.status).toBe(503);
-    expect(res.body).toEqual({ code: 503, msg: "AI 服务暂不可用，请稍后再试", data: null });
+    await runJob(jobId);
+
+    const res = await request.get(`${BASE}/ask/${jobId}`).set(auth(token));
+    expect(res.status).toBe(200);
+    expect(res.body.data.status).toBe("success");
+    expect(res.body.data.result.source).toBe("knowledge-base");
+    expect(res.body.data.result.answer).toContain("Cmaj7");
+    expect(res.body.data.result.answer).toContain("C、E、G、B");
+  });
+
+  it("任务不存在返回 404 任务不存在", async () => {
+    const { token } = await registerAndLogin(PLAYER);
+
+    const res = await request.get(`${BASE}/ask/not-exists`).set(auth(token));
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ code: 404, msg: "任务不存在", data: null });
   });
 });
 

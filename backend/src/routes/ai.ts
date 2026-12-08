@@ -1,9 +1,6 @@
 import { Router, Request, Response, NextFunction } from "express";
 import prisma from "../lib/prisma";
 import { BusinessError } from "../lib/errors";
-import { search } from "../lib/knowledge-base";
-import { getProvider, LLMError, LLMOutputError } from "../lib/llm";
-import { render } from "../lib/prompts";
 import { getOwnedJob, submitJob } from "../queues/client";
 import {
   aiJobIdSchema,
@@ -30,9 +27,6 @@ async function requireRoomMemberById(roomId: string, userId: string) {
   }
   return room;
 }
-
-/** 知识库命中阈值：低于此分数说明匹配不可靠，转 LLM */
-const KB_HIT_THRESHOLD = 0.3;
 
 /** 提交智能编曲任务（异步，立即返回 jobId） */
 router.post("/compose", async (req: Request, res: Response, next: NextFunction) => {
@@ -74,38 +68,22 @@ router.get("/compose/:jobId", async (req: Request, res: Response, next: NextFunc
   }
 });
 
-/** 乐理问答（同步）：知识库优先，未命中走 LLM，LLM 不可用返回 503 */
+/** 乐理问答（异步）：提交任务立即返回 jobId，知识库检索与 LLM 调用在 worker 中执行 */
 router.post("/ask", async (req: Request, res: Response, next: NextFunction) => {
   try {
     const input = askSchema.parse(req.body);
+    const job = await submitJob("ai-ask", { question: input.question, userId: req.user!.id });
+    res.json({ jobId: job.id });
+  } catch (err) {
+    next(err);
+  }
+});
 
-    const kb = search(input.question);
-    if (kb.score >= KB_HIT_THRESHOLD) {
-      res.json({ answer: kb.answer, source: "knowledge-base" });
-      return;
-    }
-
-    const provider = getProvider();
-    if (!provider) {
-      throw new BusinessError("AI 服务暂不可用，请稍后再试", 503);
-    }
-
-    try {
-      const answer = await provider.generate(
-        [
-          { role: "system", content: render("ai-ask", {}) },
-          { role: "user", content: input.question },
-        ],
-        { timeoutMs: 15_000, maxTokens: 1000 }
-      );
-      res.json({ answer, source: "llm" });
-    } catch (err) {
-      // LLM 超时/失败统一降级为 503，不外泄上游错误细节
-      if (err instanceof LLMError || err instanceof LLMOutputError) {
-        throw new BusinessError("AI 服务暂不可用，请稍后再试", 503);
-      }
-      throw err;
-    }
+/** 轮询乐理问答任务状态 */
+router.get("/ask/:jobId", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { jobId } = aiJobIdSchema.parse(req.params);
+    res.json(await getOwnedJob(jobId, "ai-ask", req.user!.id));
   } catch (err) {
     next(err);
   }

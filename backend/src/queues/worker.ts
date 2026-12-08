@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
+import { NonRetryableError } from "../lib/errors";
 import { AIValidationError, LLMOutputError } from "../lib/llm";
 import { getHandler, JobHandler, registerAll } from "./handlers";
 
@@ -95,7 +96,18 @@ export async function runJob(jobId: string): Promise<void> {
     const internal = internalErrorMessage(err);
     const nextRetryCount = job.retryCount + 1;
 
-    if (job.retryCount < job.maxRetries) {
+    if (err instanceof NonRetryableError) {
+      await prisma.job.update({
+        where: { id: job.id },
+        data: {
+          status: "failed",
+          retryCount: job.retryCount,
+          error: message,
+          completedAt: new Date(),
+        },
+      });
+      console.error(`[worker] job ${job.id} (${job.type}) failed (non-retryable): ${internal}`);
+    } else if (job.retryCount < job.maxRetries) {
       const delay = retryDelayMs(nextRetryCount);
       console.warn(
         `[worker] job ${job.id} (${job.type}) failed, retry ${nextRetryCount}/${job.maxRetries} in ${delay}ms: ${internal}`
