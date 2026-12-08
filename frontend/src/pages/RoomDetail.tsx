@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { Download, Mic, MicOff, Share2, Sparkles, Users } from "lucide-react";
+import { Download, LogOut, Mic, MicOff, Share2, Sparkles, Users } from "lucide-react";
 import { PlayControls } from "@/components/PlayControls";
 import { TrackList } from "@/components/TrackList";
 import { PianoRoll } from "@/components/PianoRoll";
@@ -25,6 +25,7 @@ import {
   submitExport,
 } from "@/api/export";
 import * as audio from "@/lib/audio";
+import { endRoom } from "@/api/rooms";
 
 export default function RoomDetail() {
   const { roomId } = useParams<{ roomId: string }>();
@@ -33,6 +34,7 @@ export default function RoomDetail() {
   const error = useRoomEditorStore((state) => state.error);
   const loadRoom = useRoomEditorStore((state) => state.loadRoom);
   const reset = useRoomEditorStore((state) => state.reset);
+  const markRoomEnded = useRoomEditorStore((state) => state.markRoomEnded);
   const undo = useRoomEditorStore((state) => state.undo);
   const redo = useRoomEditorStore((state) => state.redo);
   const bpm = useRoomEditorStore((state) => state.bpm);
@@ -130,20 +132,36 @@ export default function RoomDetail() {
       for (let attempt = 0; attempt < 60; attempt += 1) {
         await new Promise((resolve) => window.setTimeout(resolve, 2000));
         const job = await getExportJob(room.id, jobId);
-        if (job.status === "completed" && job.result) {
+        if (job.status === "success" && job.result) {
           window.open(buildExportFileUrl(job.result.url), "_blank");
           setExportStatus("idle");
           setExportMessage(`导出完成（${job.result.format.toUpperCase()}）`);
           return;
         }
         if (job.status === "failed") {
-          throw new Error(job.error ?? "导出失败");
+          throw new Error(job.error ?? "导出失败，请联系管理员或稍后再试");
         }
       }
-      throw new Error("导出超时，请稍后重试");
+      throw new Error("导出超时，请稍后在“我的合奏”中重试");
     } catch (err) {
       setExportStatus("error");
       setExportMessage(err instanceof Error ? err.message : "导出失败");
+    }
+  }
+
+  /** 房主结束合奏：确认后调用接口，成功后本地切到只读模式 */
+  async function handleEndRoom() {
+    if (!room) return;
+    if (!window.confirm("结束合奏后房间将变为只读，成员无法再编辑，确定结束吗？")) {
+      return;
+    }
+    setActionError("");
+    try {
+      await endRoom(room.id);
+      markRoomEnded();
+      showToast("合奏已结束，房间已切换为只读");
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "结束合奏失败");
     }
   }
 
@@ -317,6 +335,17 @@ export default function RoomDetail() {
                   >
                     <Sparkles className="h-4 w-4" />
                     AI 助手
+                  </Button>
+                )}
+                {room && room.role === "owner" && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="text-destructive hover:text-destructive"
+                    onClick={() => void handleEndRoom()}
+                  >
+                    <LogOut className="h-4 w-4" />
+                    结束合奏
                   </Button>
                 )}
               </>

@@ -3,14 +3,14 @@
  * 一条命令跑全部测试：
  *   1. 清空并迁移测试专用 SQLite（backend/prisma/test.db）
  *   2. 运行 vitest（verbose 输出 + JSON 结果文件）
- *   3. 解析结果，生成 reports/<YYYY-MM-DD>-<提交号>/ 下 7 份报告
+ *   3. 解析结果，生成 7 份报告，默认打印到控制台
  *   4. 清理测试数据库与临时结果
  *
  * 用法：
- *   npm test
- *   npm test -- --report-dir reports/custom-dir
+ *   npm test                                # 报告输出到控制台
+ *   npm test -- --report_file reports/x.md  # 报告额外写入单个文件
  */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,18 +24,79 @@ const PRISMA_BIN = path.join(ROOT, "backend", "node_modules", "prisma", "build",
 const VITEST_BIN = path.join(ROOT, "node_modules", "vitest", "vitest.mjs");
 
 const args = process.argv.slice(2);
-let reportDirOverride = "";
+let reportFileOverride = "";
 for (let i = 0; i < args.length; i += 1) {
-  if (args[i] === "--report-dir" && args[i + 1]) {
-    reportDirOverride = args[i + 1];
+  if (args[i] === "--report_file" && args[i + 1]) {
+    reportFileOverride = args[i + 1];
     i += 1;
-  } else if (args[i].startsWith("--report-dir=")) {
-    reportDirOverride = args[i].split("=").slice(1).join("=");
+  } else if (args[i].startsWith("--report_file=")) {
+    reportFileOverride = args[i].split("=").slice(1).join("=");
   }
 }
 
 function log(message) {
   process.stdout.write(`${message}\n`);
+}
+
+/**
+ * 执行命令并实时打印输出，同时捕获完整文本供报告使用。
+ * 与 capture 的区别：spawn + 流式消费，命令运行期间即可看到输出，不会静默等待。
+ */
+function streamCapture(command, commandArgs, options = {}) {
+  return new Promise((resolve) => {
+    const display = options.display ?? [command, ...commandArgs].join(" ");
+    const echo = options.echo !== false;
+    if (echo) log(`$ ${display}`);
+
+    const child = spawn(command, commandArgs, {
+      cwd: options.cwd ?? ROOT,
+      env: { ...process.env, ...(options.env ?? {}) },
+      shell: options.shell ?? false,
+      windowsHide: true,
+    });
+
+    let stdout = "";
+    let stderr = "";
+    let timer = null;
+    let timedOut = false;
+
+    if (options.timeout) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        child.kill();
+      }, options.timeout);
+    }
+
+    const pump = (stream, target) => (chunk) => {
+      if (target === "stdout") stdout += chunk;
+      else stderr += chunk;
+      if (echo) {
+        for (const line of String(chunk).split(/\r?\n/)) {
+          if (line.trim() === "") continue;
+          process.stdout.write(`  ${line}\n`);
+        }
+      }
+    };
+
+    child.stdout?.on("data", pump(child.stdout, "stdout"));
+    child.stderr?.on("data", pump(child.stderr, "stderr"));
+
+    child.on("error", (err) => {
+      if (timer) clearTimeout(timer);
+      resolve({ display, code: -1, stdout: stdout.trim(), stderr: stderr.trim(), error: String(err.message) });
+    });
+
+    child.on("close", (code) => {
+      if (timer) clearTimeout(timer);
+      resolve({
+        display,
+        code: timedOut ? -1 : (code ?? -1),
+        stdout: stdout.trim(),
+        stderr: stderr.trim(),
+        error: timedOut ? `命令超时（${options.timeout}ms）已终止` : "",
+      });
+    });
+  });
 }
 
 function capture(command, commandArgs, options = {}) {
@@ -54,16 +115,6 @@ function capture(command, commandArgs, options = {}) {
     stderr: (result.stderr ?? "").trim(),
     error: result.error ? String(result.error.message) : "",
   };
-}
-
-function runInherit(command, commandArgs, options = {}) {
-  return spawnSync(command, commandArgs, {
-    cwd: options.cwd ?? ROOT,
-    env: { ...process.env, ...(options.env ?? {}) },
-    stdio: "inherit",
-    timeout: options.timeout ?? 300_000,
-    shell: options.shell ?? false,
-  });
 }
 
 function removeIfExists(target) {
@@ -87,22 +138,23 @@ function localTimestamp(date = new Date()) {
   return `${localDateString(date)} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
-function npmCapture(npmArgs, options = {}) {
-  // 优先用 npm 自身的 JS 入口（npm test 会注入 npm_execpath），避免 Windows 下
-  // shell:true 时 npm 子进程在超时后仍持有管道导致脚本卡死
+function npmAuditStream(npmArgs, options = {}) {
   const npmCli = process.env.npm_execpath;
+  const display = options.display ?? `npm ${npmArgs.join(" ")}`;
   if (npmCli && fs.existsSync(npmCli)) {
-    return capture(process.execPath, [npmCli, ...npmArgs], {
+    return streamCapture(process.execPath, [npmCli, ...npmArgs], {
       ...options,
-      display: `npm ${npmArgs.join(" ")}`,
-      timeout: options.timeout ?? 20_000,
+      display,
+      echo: false,
+      timeout: options.timeout ?? 60_000,
     });
   }
-  return capture("npm", npmArgs, {
+  return streamCapture("npm", npmArgs, {
     ...options,
-    display: `npm ${npmArgs.join(" ")}`,
+    display,
+    echo: false,
     shell: true,
-    timeout: options.timeout ?? 20_000,
+    timeout: options.timeout ?? 60_000,
   });
 }
 
@@ -1602,31 +1654,29 @@ const CASE_BY_TITLE = new Map(CASES.map((item) => [item.title, item]));
 // ---------------------------------------------------------------------------
 // 执行
 // ---------------------------------------------------------------------------
-function prepareTestDatabase() {
+async function prepareTestDatabase() {
   removeIfExists(TEST_DB);
   removeIfExists(TEST_DB_JOURNAL);
   fs.mkdirSync(TMP_DIR, { recursive: true });
 
   log("[test] 迁移测试数据库 backend/prisma/test.db ...");
-  const migrate = capture(process.execPath, [PRISMA_BIN, "migrate", "deploy"], {
+  const migrate = await streamCapture(process.execPath, [PRISMA_BIN, "migrate", "deploy"], {
     cwd: path.join(ROOT, "backend"),
     env: { DATABASE_URL: "file:./test.db", NODE_ENV: "test" },
     display: "npx prisma migrate deploy（DATABASE_URL=file:./test.db）",
+    timeout: 180_000,
   });
 
   if (migrate.code !== 0) {
-    log(migrate.stdout);
-    log(migrate.stderr);
-    throw new Error("[test] 测试数据库迁移失败");
+    throw new Error(`[test] 测试数据库迁移失败（${migrate.error || `exit code ${migrate.code}`}）`);
   }
-  log(migrate.stdout.split(/\r?\n/).slice(-3).join("\n"));
 }
 
-function runVitest() {
+async function runVitest() {
   log("\n[test] 运行 vitest ...\n");
   removeIfExists(RESULTS_FILE);
 
-  const run = runInherit(
+  const run = await streamCapture(
     process.execPath,
     [
       VITEST_BIN,
@@ -1637,15 +1687,15 @@ function runVitest() {
       "--reporter=json",
       `--outputFile.json=${RESULTS_FILE}`,
     ],
-    { timeout: 600_000 }
+    { echo: true, timeout: 600_000, display: "vitest run" }
   );
 
   if (!fs.existsSync(RESULTS_FILE)) {
-    throw new Error("[test] 未生成 vitest JSON 结果文件，无法生成报告");
+    throw new Error(`[test] 未生成 vitest JSON 结果文件，无法生成报告（${run.error || `exit code ${run.code}`}）`);
   }
 
   return {
-    exitCode: run.status ?? 1,
+    exitCode: run.code ?? 1,
     report: JSON.parse(fs.readFileSync(RESULTS_FILE, "utf8")),
   };
 }
@@ -1722,9 +1772,11 @@ function auditCountsText(captured) {
   }
 }
 
-function writeReport(reportDir, name, content) {
-  fs.writeFileSync(path.join(reportDir, name), `${content.trimEnd()}\n`, "utf8");
-  log(`[report] ${name}`);
+function renderReports(reports) {
+  const sections = reports.map(
+    (item) => `<!-- ===== ${item.name} ===== -->\n${item.content}`
+  );
+  return `${sections.join("\n\n")}\n`;
 }
 
 function buildThreePart(results) {
@@ -1756,7 +1808,8 @@ function buildThreePart(results) {
 function buildReports({
   results,
   report,
-  reportDir,
+  addReport,
+  reportFile,
   commit,
   startedAt,
   finishedAt,
@@ -1824,7 +1877,7 @@ function buildReports({
   precheck.push("## 用例三段式记录");
   precheck.push("");
   precheck.push(buildThreePart(results));
-  writeReport(reportDir, "security-precheck.md", precheck.join("\n"));
+  addReport("security-precheck.md", precheck.join("\n"));
 
   // 2. risk-authz.md
   const authz = [];
@@ -1920,7 +1973,7 @@ function buildReports({
   ];
   const authzFail = results.filter((r) => authzTitles.includes(r.title) && r.status !== "passed").length;
   authz.push(`- 权限相关用例 ${authzTitles.length} 条，失败 ${authzFail} 条；公开接口无越权前提，受保护接口已按“签名 + 有效期 + token 类型”三重校验，覆盖缺失、格式错误、过期、伪造与类型错配；房间接口另按“登录态 + 房间角色 + 房间状态 + 私有口令”多重门禁，覆盖非成员、成员越权、锁定/结束加入与口令错误。`);
-  writeReport(reportDir, "risk-authz.md", authz.join("\n"));
+  addReport("risk-authz.md", authz.join("\n"));
 
   // 3. risk-concurrency.md
   const concurrency = [];
@@ -1937,7 +1990,7 @@ function buildReports({
   concurrency.push("");
   const concurrencyFail = results.filter((r) => r.title === "并发重复领取同一任务时 handler 只执行一次" && r.status !== "passed").length;
   concurrency.push(`- 并发用例 1 条，失败 ${concurrencyFail} 条；原子领取逻辑在当前 SQLite 单连接测试下复现通过。`);
-  writeReport(reportDir, "risk-concurrency.md", concurrency.join("\n"));
+  addReport("risk-concurrency.md", concurrency.join("\n"));
 
   // 4. risk-transaction.md
   const transaction = [];
@@ -1976,7 +2029,7 @@ function buildReports({
   transaction.push("## 结论");
   transaction.push("");
   transaction.push("- 当前数据模型为单表 Job 与 User，无跨表事务；本次以“落库条数 / 失败不落库 / 冲突不覆盖 / 最终态唯一”四项作为一致性证据，均通过。");
-  writeReport(reportDir, "risk-transaction.md", transaction.join("\n"));
+  addReport("risk-transaction.md", transaction.join("\n"));
 
   // 5. security-baseline.md
   const baseline = [];
@@ -2043,7 +2096,7 @@ function buildReports({
   baseline.push(`- backend 生产依赖：${auditCountsText(auditBackend)}`);
   baseline.push(`- 根级测试依赖：${auditCountsText(auditRoot)}`);
   baseline.push("- 处置说明：prisma 6.x 依赖链中的 deepmerge-ts 高危（GHSA-ggr8-5vv4-36mx）修复需升级到 prisma 7 major，而当前 SQLite datasource 写法与 prisma 7 不兼容，先记录为已知风险，后续单独升级验证，不阻塞本次测试补课。");
-  writeReport(reportDir, "security-baseline.md", baseline.join("\n"));
+  addReport("security-baseline.md", baseline.join("\n"));
 
   // 6. review-01.md
   const review = [];
@@ -2082,7 +2135,7 @@ function buildReports({
   review.push("  3. `worker.ts` 原先导入即启动，已用入口守卫 + 导出 `runJob` 使其可测，补 UNIT-21 ~ UNIT-24。");
   review.push("  4. 认证中间件所需的 `Request.user` 类型扩展最初放在独立 .d.ts，ts-node-dev 运行时不加载导致编译失败，已改为在 `middleware/auth.ts` 内 `declare global`，补后端 tsc 通过验证。");
   review.push(`- 结论：${failed > 0 ? "存在失败用例，禁止合并，需修复后重跑。" : "全部用例通过，未留红。"}`);
-  writeReport(reportDir, "review-01.md", review.join("\n"));
+  addReport("review-01.md", review.join("\n"));
 
   // 7. test-report.md
   const summary = [];
@@ -2097,7 +2150,7 @@ function buildReports({
   summary.push(`| 运行时间 | ${durationSec}s（${localTimestamp(startedAt)} ~ ${localTimestamp(finishedAt)}） |`);
   summary.push(`| 提交号 | ${commit} |`);
   summary.push(`| 是否留红 | ${red} |`);
-  summary.push(`| 报告目录 | ${path.relative(ROOT, reportDir).replace(/\\/g, "/")} |`);
+  summary.push(`| 报告输出 | ${reportFile ? path.relative(ROOT, reportFile).replace(/\\/g, "/") : "控制台"} |`);
   summary.push("");
   summary.push("## 失败用例与错误摘要");
   summary.push("");
@@ -2116,8 +2169,8 @@ function buildReports({
   summary.push("```bash");
   summary.push("npm install        # 根目录：安装测试依赖");
   summary.push("cd backend && npm install && cd ..   # 后端依赖（含 prisma）");
-  summary.push("npm test           # 一条命令：迁移测试库 + 全部测试 + 生成报告");
-  summary.push("npm test -- --report-dir reports/custom   # 覆盖报告目录");
+  summary.push("npm test           # 一条命令：迁移测试库 + 全部测试 + 报告输出到控制台");
+  summary.push("npm test -- --report_file reports/report.md   # 报告额外写入单个文件");
   summary.push("```");
   summary.push("");
   summary.push("## 用例明细");
@@ -2132,7 +2185,7 @@ function buildReports({
       `| ${id} | ${catalog?.level ?? "未分类"} | ${catalog?.category ?? "未分类"} | ${cell(result.title)} | ${Math.round(result.duration * 10) / 10} | ${judge(result)} |`
     );
   }
-  writeReport(reportDir, "test-report.md", summary.join("\n"));
+  addReport("test-report.md", summary.join("\n"));
 
   return { total, passed, failed, skipped };
 }
@@ -2142,7 +2195,10 @@ function buildReports({
 // ---------------------------------------------------------------------------
 const startedAt = new Date();
 let exitCode = 1;
-let reportDir = "";
+const reportFile = reportFileOverride ? path.resolve(ROOT, reportFileOverride) : "";
+const collectedReports = [];
+let heartbeat = null;
+let vitestStartedAt = 0;
 
 try {
   log("[test] 清理上次测试产物 ...");
@@ -2150,49 +2206,75 @@ try {
   removeIfExists(TEST_DB_JOURNAL);
   fs.mkdirSync(TMP_DIR, { recursive: true });
 
-  prepareTestDatabase();
-  const { exitCode: vitestExit, report } = runVitest();
+  await prepareTestDatabase();
+
+  vitestStartedAt = Date.now();
+  heartbeat = setInterval(() => {
+    const secs = Math.round((Date.now() - vitestStartedAt) / 1000);
+    log(`[test] vitest 运行中 ... 已耗时 ${secs}s`);
+  }, 15_000);
+
+  const { exitCode: vitestExit, report } = await runVitest();
+  clearInterval(heartbeat);
+  heartbeat = null;
   const finishedAt = new Date();
   const commit = shortCommit();
-  reportDir = reportDirOverride
-    ? path.resolve(ROOT, reportDirOverride)
-    : path.join(ROOT, "reports");
-  fs.mkdirSync(reportDir, { recursive: true });
+
+  const addReport = (name, content) => {
+    collectedReports.push({ name, content: content.trimEnd() });
+  };
 
   const results = flattenResults(report);
   if (results.length === 0) throw new Error("[test] 未解析到任何用例结果");
 
   // 安全基线采集（在报告写入前执行，保留命令原文）
-  const secretScanA = capture("git", [
-    "grep",
-    "-n",
-    "-I",
-    "-E",
-    "(sk-[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----)",
-    "--",
-    ".",
-    ":!*.md",
+  log("\n[test] 采集安全基线（git grep + npm audit，实时输出）...\n");
+  const tasks = ["密钥特征扫描", "硬编码凭据扫描", "npm audit（backend）", "npm audit（root）"];
+  log(`[test] 并行执行 ${tasks.length} 项：${tasks.join(" / ")}`);
+  const baselineStartedAt = Date.now();
+  heartbeat = setInterval(() => {
+    const secs = Math.round((Date.now() - baselineStartedAt) / 1000);
+    log(`[test] 安全基线采集中 ... 已等待 ${secs}s（npm audit 需联网，可能较慢）`);
+  }, 5_000);
+  const [secretScanA, secretScanB, auditBackend, auditRoot] = await Promise.all([
+    streamCapture("git", [
+      "grep",
+      "-n",
+      "-I",
+      "-E",
+      "(sk-[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----)",
+      "--",
+      ".",
+      ":!*.md",
+    ], { echo: false, display: "git grep（密钥特征扫描）" }),
+    streamCapture("git", [
+      "grep",
+      "-n",
+      "-I",
+      "-E",
+      "(JWT_SECRET|DATABASE_URL|API_KEY|ACCESS_TOKEN|PASSWORD)[[:space:]]*[:=][[:space:]]*['\"][A-Za-z0-9_\\-]{8,}",
+      "--",
+      ".",
+      ":!*.md",
+      ":!.env.example",
+    ], { echo: false, display: "git grep（硬编码凭据扫描）" }),
+    npmAuditStream(["audit", "--omit=dev", "--json", "--registry=https://registry.npmjs.org"], {
+      cwd: path.join(ROOT, "backend"),
+      display: "npm audit（backend）",
+    }),
+    npmAuditStream(["audit", "--json", "--registry=https://registry.npmjs.org"], {
+      display: "npm audit（root）",
+    }),
   ]);
-  const secretScanB = capture("git", [
-    "grep",
-    "-n",
-    "-I",
-    "-E",
-    "(JWT_SECRET|DATABASE_URL|API_KEY|ACCESS_TOKEN|PASSWORD)[[:space:]]*[:=][[:space:]]*['\"][A-Za-z0-9_\\-]{8,}",
-    "--",
-    ".",
-    ":!*.md",
-    ":!.env.example",
-  ]);
-  const auditBackend = npmCapture(["audit", "--omit=dev", "--json", "--registry=https://registry.npmjs.org"], {
-    cwd: path.join(ROOT, "backend"),
-  });
-  const auditRoot = npmCapture(["audit", "--json", "--registry=https://registry.npmjs.org"]);
+  clearInterval(heartbeat);
+  log(`[test] 安全基线采集完成（耗时 ${Math.round((Date.now() - baselineStartedAt) / 1000)}s）`);
 
+  log("\n[test] 生成报告 ...");
   const stats = buildReports({
     results,
     report,
-    reportDir,
+    addReport,
+    reportFile,
     commit,
     startedAt,
     finishedAt,
@@ -2202,13 +2284,21 @@ try {
     auditRoot,
   });
 
-  log(`\n[test] 结果：总数 ${stats.total} / 通过 ${stats.passed} / 失败 ${stats.failed} / 跳过 ${stats.skipped}`);
-  log(`[test] 报告目录：${path.relative(ROOT, reportDir).replace(/\\/g, "/")}`);
+  if (reportFile) {
+    fs.mkdirSync(path.dirname(reportFile), { recursive: true });
+    fs.writeFileSync(reportFile, renderReports(collectedReports), "utf8");
+    log(`\n[test] 结果：总数 ${stats.total} / 通过 ${stats.passed} / 失败 ${stats.failed} / 跳过 ${stats.skipped}`);
+    log(`[test] 报告已写入：${path.relative(ROOT, reportFile).replace(/\\/g, "/")}`);
+  } else {
+    log("");
+    log(renderReports(collectedReports));
+  }
   exitCode = vitestExit === 0 && stats.failed === 0 ? 0 : 1;
 } catch (err) {
   log(`\n[test] 运行失败：${err instanceof Error ? err.message : String(err)}`);
   exitCode = 1;
 } finally {
+  if (heartbeat) clearInterval(heartbeat);
   removeIfExists(TEST_DB);
   removeIfExists(TEST_DB_JOURNAL);
   removeIfExists(TMP_DIR);

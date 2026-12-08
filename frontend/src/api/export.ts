@@ -1,7 +1,7 @@
 import client from "./client";
 
 export type ExportFormat = "mp3" | "wav";
-export type ExportJobStatus = "pending" | "running" | "completed" | "failed";
+export type ExportJobStatus = "pending" | "running" | "success" | "failed";
 
 export interface ExportJobResult {
   fileName: string;

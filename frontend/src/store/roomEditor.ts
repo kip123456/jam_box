@@ -144,6 +144,8 @@ interface RoomEditorState {
   previewTracks: PreviewTrack[] | null;
 
   loadRoom: (roomId: string) => Promise<void>;
+  /** 结束合奏后本地同步房间状态，无需重新拉取 */
+  markRoomEnded: () => void;
   /** 从 REST 加载的初始 tracks（供 Yjs 初始化使用，不直接设置到 store） */
   restTracks: Track[];
   reset: () => void;
@@ -216,6 +218,18 @@ export const useRoomEditorStore = create<RoomEditorState>((set, get) => ({
         restTracks: [],
       });
     }
+  },
+
+  markRoomEnded: () => {
+    const room = get().room;
+    if (!room) return;
+    set({
+      room: {
+        ...room,
+        status: "ended",
+        endedAt: room.endedAt ?? new Date().toISOString(),
+      },
+    });
   },
 
   reset: () =>

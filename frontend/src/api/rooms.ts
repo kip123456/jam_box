@@ -87,3 +87,8 @@ export async function joinRoom(roomNumber: string, password?: string): Promise<R
     password ? { password } : {}
   )) as unknown as Promise<RoomDetail>;
 }
+
+/** POST /rooms/:roomId/end：房主结束合奏（房间转为只读 ended） */
+export async function endRoom(roomId: string): Promise<RoomDetail> {
+  return (await client.post(`/rooms/${roomId}/end`)) as unknown as Promise<RoomDetail>;
+}

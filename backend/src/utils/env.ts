@@ -1,10 +1,8 @@
-import path from "path";
 import dotenv from "dotenv";
 import { z } from "zod";
 
-// 先加载环境变量：backend/.env 优先，再尝试仓库根目录 .env（不覆盖已有值）
+// 只加载 backend/.env，不再回退仓库根目录 .env
 dotenv.config();
-dotenv.config({ path: path.resolve(__dirname, "../../.env") });
 
 const envSchema = z.object({
   BACKEND_PORT: z.coerce.number().int().positive().default(3000),
