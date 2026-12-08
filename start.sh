@@ -15,6 +15,12 @@ cleanup() {
 
 trap cleanup SIGINT SIGTERM EXIT
 
+echo "==> Generating Prisma client..."
+(cd backend && npx prisma generate)
+
+echo "==> Applying database migrations..."
+(cd backend && npx prisma migrate deploy)
+
 echo "==> Starting backend dev server..."
 (cd backend && npm run dev 2>&1 | sed -u 's/^/[backend] /') &
 BACKEND_PID=$!
