@@ -2,6 +2,8 @@ import { create } from "zustand";
 import * as aiApi from "@/api/ai";
 import * as editorApi from "@/api/editor";
 import { useRoomEditorStore } from "./roomEditor";
+import { useCollabStore } from "./collab";
+import type { AiTrack as YjsAiTrack } from "@/hooks/useYjsRoom";
 
 /** 任务轮询间隔 */
 const POLL_INTERVAL_MS = 2000;
@@ -14,6 +16,19 @@ export interface ChatMessage {
 }
 
 type PreviewKind = "compose" | "fix";
+
+/** 接受预览时需要写入的 Yjs 动作子集 */
+interface AiYjsActions {
+  addTrack: (track: YjsAiTrack) => void;
+  replaceTrackNotes: (trackId: string, notes: ReteNote[]) => void;
+}
+
+type ReteNote = {
+  pitch: number;
+  startTimeTicks: number;
+  durationTicks: number;
+  velocity: number;
+};
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : "请求失败，请稍后再试";
@@ -57,6 +72,10 @@ interface AiState {
   /** 当前预览来源：决定 accept/discard 时清哪个结果 */
   activePreview: PreviewKind | null;
 
+  /** 协同模式下的 Yjs 编辑动作（由 useYjsRoom 注入，未注入时为 REST 模式） */
+  yjsActions: AiYjsActions | null;
+  setYjsActions: (actions: AiYjsActions | null) => void;
+
   composeLoading: boolean;
   composeError: string;
   composeResult: aiApi.AiTrack[] | null;
@@ -86,6 +105,8 @@ interface AiState {
 export const useAiStore = create<AiState>((set, get) => ({
   activePreview: null,
 
+  yjsActions: null,
+
   composeLoading: false,
   composeError: "",
   composeResult: null,
@@ -101,6 +122,8 @@ export const useAiStore = create<AiState>((set, get) => ({
   fixLoading: false,
   fixError: "",
   fixResult: null,
+
+  setYjsActions: (actions) => set({ yjsActions: actions }),
 
   startCompose: async (instruction) => {
     const { roomId, bpm } = useRoomEditorStore.getState();
@@ -178,15 +201,33 @@ export const useAiStore = create<AiState>((set, get) => ({
     }
   },
 
-  /** 接受预览：写入 Track/Note API，刷新房间数据并清除预览 */
+  /** 接受预览：协同模式写入 Yjs，否则写 Track/Note API；随后刷新房间数据并清除预览 */
   acceptPreview: async () => {
-    const { activePreview, composeResult, fixResult } = get();
+    const { activePreview, composeResult, fixResult, yjsActions } = get();
     const editor = useRoomEditorStore.getState();
     const roomId = editor.roomId;
     if (!activePreview || !roomId) return;
 
+    // 协同模式下以 Yjs 为唯一数据源：写 REST 会被 Yjs 覆盖，导致"接受后消失"
+    const useYjs = yjsActions !== null && useCollabStore.getState().yjsSynced;
+
     if (activePreview === "compose" && composeResult) {
       for (const track of composeResult) {
+        if (useYjs) {
+          yjsActions.addTrack({
+            name: track.name,
+            instrumentType: track.instrumentType,
+            color: track.color,
+            notes: track.notes.map(({ pitch, startTimeTicks, durationTicks, velocity }) => ({
+              pitch,
+              startTimeTicks,
+              durationTicks,
+              velocity,
+            })),
+          });
+          continue;
+        }
+
         const created = await editorApi.createTrack(roomId, {
           name: track.name,
           instrumentType: track.instrumentType,
@@ -207,25 +248,31 @@ export const useAiStore = create<AiState>((set, get) => ({
     }
 
     if (activePreview === "fix" && fixResult) {
-      // 修复结果覆盖现有轨道音符：先删后建（AI 可能改动大部分音符，逐个 diff 无收益）
       for (const fixedTrack of fixResult) {
         if (!fixedTrack.id) continue;
         const current = editor.tracks.find((track) => track.id === fixedTrack.id);
         if (!current) continue;
+
+        const notes = fixedTrack.notes.map(
+          ({ pitch, startTimeTicks, durationTicks, velocity }) => ({
+            pitch,
+            startTimeTicks,
+            durationTicks,
+            velocity,
+          })
+        );
+
+        if (useYjs) {
+          yjsActions.replaceTrackNotes(fixedTrack.id, notes);
+          continue;
+        }
+
         const existingIds = current.notes.map((note) => note.id);
         if (existingIds.length > 0) {
           await editorApi.bulkDeleteNotes(fixedTrack.id, existingIds);
         }
-        if (fixedTrack.notes.length > 0) {
-          await editorApi.bulkCreateNotes(
-            fixedTrack.id,
-            fixedTrack.notes.map(({ pitch, startTimeTicks, durationTicks, velocity }) => ({
-              pitch,
-              startTimeTicks,
-              durationTicks,
-              velocity,
-            }))
-          );
+        if (notes.length > 0) {
+          await editorApi.bulkCreateNotes(fixedTrack.id, notes);
         }
       }
     }
@@ -237,7 +284,11 @@ export const useAiStore = create<AiState>((set, get) => ({
       activePreview: null,
     });
     useRoomEditorStore.getState().setPreviewTracks(null);
-    await useRoomEditorStore.getState().loadRoom(roomId);
+
+    // 协同模式：Yjs 变更已驱动 store 更新，无需重新拉取（REST 数据可能落后于 Yjs）
+    if (!useYjs) {
+      await useRoomEditorStore.getState().loadRoom(roomId);
+    }
   },
 
   /** 丢弃预览：仅清除预览状态，不写库 */

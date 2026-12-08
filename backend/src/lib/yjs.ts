@@ -196,3 +196,60 @@ export function yjsToRestSnapshot(doc: Y.Doc): RestTrack[] {
 
   return result;
 }
+
+/**
+ * 把房间的 Yjs 文档快照回写到 SQLite 的 Track/Note 表，供只读回放、导出、分享页使用。
+ * - 优先取内存中的活跃文档，其次从 SQLite 恢复的 Yjs 文档
+ * - 快照里没有的轨道/音符会被删除，因此以 Yjs 为唯一事实来源
+ * - 没有可用 Yjs 文档或文档为空时跳过，保留原有 SQLite 数据
+ * 返回回写的轨道数。
+ */
+export async function persistYjsToRoom(roomId: string): Promise<number> {
+  const doc = getYjsDoc(roomId) ?? (await loadYjsDocFromDB(roomId));
+  if (!doc) return 0;
+
+  const snapshot = yjsToRestSnapshot(doc);
+  if (snapshot.length === 0) return 0;
+
+  for (const track of snapshot) {
+    const existing = await prisma.track.findUnique({ where: { id: track.id } });
+    if (existing) {
+      await prisma.track.update({
+        where: { id: track.id },
+        data: { name: track.name, solo: track.solo, mute: track.mute },
+      });
+    } else {
+      await prisma.track.create({
+        data: {
+          id: track.id,
+          roomId,
+          name: track.name,
+          instrumentType: track.instrumentType as never,
+          color: track.color,
+          solo: track.solo,
+          mute: track.mute,
+          position: track.position,
+        },
+      });
+    }
+
+    await prisma.note.deleteMany({ where: { trackId: track.id } });
+    if (track.notes.length > 0) {
+      await prisma.note.createMany({
+        data: track.notes.map((note) => ({
+          trackId: track.id,
+          pitch: note.pitch,
+          startTimeTicks: note.startTimeTicks,
+          durationTicks: note.durationTicks,
+          velocity: note.velocity,
+        })),
+      });
+    }
+  }
+
+  const keepIds = snapshot.map((track) => track.id);
+  await prisma.track.deleteMany({ where: { roomId, id: { notIn: keepIds } } });
+
+  console.log(`[yjs] persisted room ${roomId} to SQLite: ${snapshot.length} track(s)`);
+  return snapshot.length;
+}

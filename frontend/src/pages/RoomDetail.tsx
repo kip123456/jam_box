@@ -13,6 +13,7 @@ import {
   usePanelRef,
 } from "@/components/ui/resizable";
 import { useRoomEditorStore } from "@/store/roomEditor";
+import { useAiStore } from "@/store/ai";
 import { useCollabStore } from "@/store/collab";
 import { useUserStore } from "@/store/user";
 import { useYjsRoom } from "@/hooks/useYjsRoom";
@@ -50,6 +51,19 @@ export default function RoomDetail() {
 
   // 接入协同 hook（Socket.IO + Yjs）；已结束房间不连接
   const { yjsActions } = useYjsRoom(isEnded ? null : roomId ?? null);
+
+  const setAiYjsActions = useAiStore((state) => state.setYjsActions);
+  useEffect(() => {
+    setAiYjsActions(
+      readOnly
+        ? null
+        : {
+            addTrack: yjsActions.addTrack,
+            replaceTrackNotes: yjsActions.replaceTrackNotes,
+          }
+    );
+    return () => setAiYjsActions(null);
+  }, [readOnly, yjsActions.addTrack, yjsActions.replaceTrackNotes, setAiYjsActions]);
 
   const [actionError, setActionError] = useState("");
   const [exportStatus, setExportStatus] = useState<"idle" | "running" | "error">("idle");

@@ -16,6 +16,7 @@ import {
   roomInclude,
 } from "../lib/room";
 import { serializeTrack } from "../lib/track";
+import { persistYjsToRoom } from "../lib/yjs";
 
 const router = Router();
 
@@ -292,13 +293,21 @@ router.post(
         throw new BusinessError("房间已结束", 400);
       }
 
-      const updated = await prisma.room.update({
+      const endedRoom = await prisma.room.update({
         where: { id: req.room!.id },
         data: { status: RoomStatus.ended, endedAt: new Date() },
         include: roomInclude,
       });
 
-      res.json(serializeRoom(updated));
+      // 结束前把 Yjs 协同数据回写 SQLite：只读回放、导出、分享都依赖 Track/Note 表
+      await persistYjsToRoom(endedRoom.id);
+
+      const updated = await prisma.room.findUnique({
+        where: { id: endedRoom.id },
+        include: roomInclude,
+      });
+
+      res.json(serializeRoom(updated!));
     } catch (err) {
       next(err);
     }

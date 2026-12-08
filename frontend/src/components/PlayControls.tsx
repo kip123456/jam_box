@@ -20,6 +20,35 @@ export function PlayControls({ readOnly = false }: { readOnly?: boolean }) {
   const setLoop = useRoomEditorStore((state) => state.setLoop);
   const setPlayhead = useRoomEditorStore((state) => state.setPlayhead);
   const tracks = useRoomEditorStore((state) => state.tracks);
+  const previewTracks = useRoomEditorStore((state) => state.previewTracks);
+
+  /** 播放时把 AI 预览（半透明叠加的轨道）一并调度，否则试听不到生成结果 */
+  function tracksWithPreview(): typeof tracks {
+    if (!previewTracks || previewTracks.length === 0) return tracks;
+    return [
+      ...tracks,
+      ...previewTracks.map((preview, index) => ({
+        id: preview.id ?? `preview-${index}`,
+        roomId: "",
+        name: preview.name,
+        instrumentType: preview.instrumentType,
+        color: preview.color,
+        solo: false,
+        mute: false,
+        position: tracks.length + index,
+        createdAt: "",
+        createdById: null,
+        notes: preview.notes.map((note, noteIndex) => ({
+          id: `${preview.id ?? index}-${noteIndex}`,
+          trackId: preview.id ?? `preview-${index}`,
+          pitch: note.pitch,
+          startTimeTicks: note.startTimeTicks,
+          durationTicks: note.durationTicks,
+          velocity: note.velocity,
+        })),
+      })),
+    ];
+  }
 
   const [error, setError] = useState("");
   const isPlayingRef = useRef(false);
@@ -31,7 +60,7 @@ export function PlayControls({ readOnly = false }: { readOnly?: boolean }) {
     const state = useRoomEditorStore.getState();
     try {
       setError("");
-      await audio.play(state.tracks, {
+      await audio.play(tracksWithPreview(), {
         bpm: state.bpm,
         loopStartTicks: state.loopStartTicks,
         loopEndTicks: state.loopEndTicks,

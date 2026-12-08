@@ -16,6 +16,25 @@ const EVENT = {
   MEMBER_OFFLINE: "member:offline",
 } as const;
 
+export type AiTrack = {
+  id?: string;
+  name: string;
+  instrumentType: Track["instrumentType"];
+  color: string;
+  notes: Omit<Note, "id" | "trackId">[];
+};
+
+/** 协同编辑动作集合：供 PianoRoll 与 AI 接受预览复用 */
+export interface YjsActions {
+  addNote: (trackId: string, note: Omit<Note, "id" | "trackId">) => void;
+  updateNote: (trackId: string, noteId: string, updates: Partial<Note>) => void;
+  deleteNote: (trackId: string, noteId: string) => void;
+  /** 用新的音符集合整体替换某轨道（AI 修复预览接受时用） */
+  replaceTrackNotes: (trackId: string, notes: Omit<Note, "id" | "trackId">[]) => void;
+  /** 新增一条完整轨道（AI 编曲预览接受时用） */
+  addTrack: (track: AiTrack) => void;
+}
+
 export interface UseYjsRoomResult {
   /** Yjs 文档引用（供组件直接操作） */
   doc: React.MutableRefObject<Y.Doc | null>;
@@ -24,11 +43,7 @@ export interface UseYjsRoomResult {
   /** 是否已同步完成 */
   synced: boolean;
   /** 协同模式下的编辑操作（写入 Yjs，自动同步到其他客户端） */
-  yjsActions: {
-    addNote: (trackId: string, note: Omit<Note, "id" | "trackId">) => void;
-    updateNote: (trackId: string, noteId: string, updates: Partial<Note>) => void;
-    deleteNote: (trackId: string, noteId: string) => void;
-  };
+  yjsActions: YjsActions;
 }
 
 /**
@@ -106,6 +121,23 @@ function restToYjs(doc: Y.Doc, tracks: Track[]): void {
     ytrack.set("notes", ynotes);
     ytracks.set(track.id, ytrack);
   }
+}
+
+/**
+ * 把一组音符转换成 Yjs Y.Array(Y.Map)，id 自动生成
+ */
+function toYNotes(notes: Omit<Note, "id" | "trackId">[]): Y.Array<Y.Map<unknown>> {
+  const ynotes = new Y.Array<Y.Map<unknown>>();
+  for (const note of notes) {
+    const ynote = new Y.Map<unknown>();
+    ynote.set("id", crypto.randomUUID());
+    ynote.set("pitch", note.pitch);
+    ynote.set("startTimeTicks", note.startTimeTicks);
+    ynote.set("durationTicks", note.durationTicks);
+    ynote.set("velocity", note.velocity);
+    ynotes.push([ynote]);
+  }
+  return ynotes;
 }
 
 /**
@@ -279,7 +311,7 @@ export function useYjsRoom(roomId: string | null): UseYjsRoomResult {
   }, [roomId, token, setOnlineMembers, addOnlineMember, removeOnlineMember, setConnectionStatus, setYjsSynced, resetCollab, getRestTracks]);
 
   // ---------- 协同编辑操作（写入 Yjs） ----------
-  const yjsActions = {
+  const yjsActions: YjsActions = {
     addNote: (trackId: string, note: Omit<Note, "id" | "trackId">) => {
       const doc = docRef.current;
       if (!doc || !syncedRef.current) return;
@@ -342,6 +374,37 @@ export function useYjsRoom(roomId: string | null): UseYjsRoomResult {
           break;
         }
       }
+    },
+
+    replaceTrackNotes: (trackId, notes) => {
+      const doc = docRef.current;
+      if (!doc || !syncedRef.current) return;
+
+      const ytracks = doc.getMap("tracks");
+      const ytrack = ytracks.get(trackId);
+      if (!(ytrack instanceof Y.Map)) return;
+
+      ytrack.set("notes", toYNotes(notes));
+    },
+
+    addTrack: (track) => {
+      const doc = docRef.current;
+      if (!doc || !syncedRef.current) return;
+
+      const ytracks = doc.getMap("tracks");
+      const trackId = crypto.randomUUID();
+      const position = ytracks.size;
+
+      const ytrack = new Y.Map<unknown>();
+      ytrack.set("name", track.name);
+      ytrack.set("instrumentType", track.instrumentType);
+      ytrack.set("color", track.color);
+      ytrack.set("solo", false);
+      ytrack.set("mute", false);
+      ytrack.set("position", position);
+      ytrack.set("notes", toYNotes(track.notes));
+
+      ytracks.set(trackId, ytrack);
     },
   };
 
