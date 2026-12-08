@@ -21,9 +21,6 @@ jobs:
 
     env:
       JWT_SECRET: ${{ secrets.JWT_SECRET || 'test-secret' }}
-      LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
-      LLM_MODEL: ${{ secrets.LLM_MODEL }}
-      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
       CI: true
 
     steps:
