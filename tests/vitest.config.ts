@@ -18,6 +18,11 @@ export default defineConfig({
         replacement: path.resolve(testDir, "../backend/node_modules/jsonwebtoken"),
       },
       {
+        // 根目录未安装 yjs，DB 层用例复用 backend 的依赖构造 CRDT 快照
+        find: /^yjs$/,
+        replacement: path.resolve(testDir, "../backend/node_modules/yjs"),
+      },
+      {
         // 前端源码使用 "@/..." 路径别名，单测共用同一套 vite alias
         find: /^@\/(.*)$/,
         replacement: path.resolve(testDir, "../frontend/src/$1"),
