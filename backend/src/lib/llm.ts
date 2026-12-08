@@ -32,6 +32,17 @@ export class LLMOutputError extends Error {
   }
 }
 
+/** LLM 生成数据未通过业务校验：面向用户只暴露通用文案，明细仅进服务端日志 */
+export class AIValidationError extends Error {
+  constructor(
+    message = "AI 生成数据不符合规范，请重试",
+    readonly details: string[] = []
+  ) {
+    super(message);
+    this.name = "AIValidationError";
+  }
+}
+
 export interface LLMProvider {
   generate(messages: ChatMessage[], options?: GenerateOptions): Promise<string>;
   generateJSON<T>(messages: ChatMessage[], schema: ZodType<T>, options?: GenerateOptions): Promise<T>;

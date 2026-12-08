@@ -202,9 +202,10 @@ describe("ai-compose 任务全链路（提交 → 执行 → 轮询）", () => {
     expect(res.body.data.status).toBe("failed");
     expect(res.body.data.result).toBeNull();
     const error = res.body.data.error as string;
-    expect(error).toContain("业务校验");
-    expect(error).toContain("pitch 150");
-    // 错误信息只含校验摘要，不含 LLM 原始 JSON 输出
+    expect(error).toBe("AI 生成数据不符合规范，请重试");
+    // 通用文案中不含校验明细与 LLM 原始 JSON 输出
+    expect(error).not.toContain("pitch");
+    expect(error).not.toContain("150");
     expect(error).not.toContain("```");
     expect(error).not.toContain('"tracks"');
     expect(error).not.toContain('"pitch":150');

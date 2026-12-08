@@ -1,8 +1,19 @@
 import { z } from "zod";
-import { getProvider } from "../../lib/llm";
+import { AIValidationError, getProvider } from "../../lib/llm";
 import { render } from "../../lib/prompts";
 import { INSTRUMENT_TYPES } from "../../zod/track";
 import type { JobPayload, JobResult } from "../handlers";
+
+/** 是否处于开发/调试模式：仅此时允许把 LLM 原始输出写入 debug 日志 */
+function isDebugMode(): boolean {
+  return process.env.NODE_ENV !== "production";
+}
+
+/** 原始 LLM 输出仅记录到服务端 debug 日志（开发模式），不落库、不返回前端 */
+function debugLogRawOutput(tag: string, raw: unknown): void {
+  if (!isDebugMode()) return;
+  console.debug(`[${tag}] LLM 原始输出（仅调试可见）: ${JSON.stringify(raw)}`);
+}
 
 /** ai-compose / ai-fix 的 LLM 输出 schema（zod 二次校验前的第一道结构约束） */
 const aiNoteSchema = z.object({
@@ -86,11 +97,13 @@ export async function composeHandler(payload: JobPayload): Promise<JobResult> {
   );
 
   const errors = validateAiTracks(result.tracks);
+  debugLogRawOutput("ai-compose", result);
   if (errors.length > 0) {
-    throw new Error(`LLM 生成结果未通过业务校验: ${errors.join("; ")}`);
+    // 明细只进服务端日志，前端仅能看到通用文案，避免泄露 LLM 原始输出与规则细节
+    console.warn(`[ai-compose] 业务校验失败（room ${input.roomId}）: ${errors.join("; ")}`);
+    throw new AIValidationError();
   }
 
-  // 只记录结构化摘要，不打印 prompt 或 LLM 原始输出
   const noteCount = result.tracks.reduce((sum, t) => sum + t.notes.length, 0);
   console.log(`[ai-compose] 生成 ${result.tracks.length} 条轨道 / ${noteCount} 个音符（room ${input.roomId}）`);
 
@@ -143,8 +156,10 @@ export async function fixHandler(payload: JobPayload): Promise<JobResult> {
   );
 
   const errors = validateAiTracks(result.tracks);
+  debugLogRawOutput("ai-fix", result);
   if (errors.length > 0) {
-    throw new Error(`LLM 修复结果未通过业务校验: ${errors.join("; ")}`);
+    console.warn(`[ai-fix] 业务校验失败（room ${input.roomId}）: ${errors.join("; ")}`);
+    throw new AIValidationError();
   }
 
   const noteCount = result.tracks.reduce((sum, t) => sum + t.notes.length, 0);

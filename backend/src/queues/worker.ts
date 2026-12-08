@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import prisma from "../lib/prisma";
+import { AIValidationError, LLMOutputError } from "../lib/llm";
 import { getHandler, JobHandler, registerAll } from "./handlers";
 
 const POLL_INTERVAL_MS = 2000;
@@ -8,6 +9,28 @@ const MAX_BATCH = 10;
 
 let scanning = false;
 let shuttingDown = false;
+
+/**
+ * 对外（Job.error / 前端）可见的错误文案：
+ * 业务校验失败、LLM 输出解析失败统一收敛为通用文案，避免泄露 LLM 原始输出与内部规则细节。
+ */
+function publicErrorMessage(err: unknown): string {
+  if (err instanceof AIValidationError) {
+    return "AI 生成数据不符合规范，请重试";
+  }
+  if (err instanceof LLMOutputError) {
+    return "AI 返回数据无法解析，请重试";
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** 服务端日志用的完整错误描述（含 AIValidationError 明细） */
+function internalErrorMessage(err: unknown): string {
+  if (err instanceof AIValidationError && err.details.length > 0) {
+    return `${err.message}: ${err.details.join("; ")}`;
+  }
+  return err instanceof Error ? err.message : String(err);
+}
 
 function retryDelayMs(retryCount: number): number {
   // 1s、2s、4s 递增
@@ -68,13 +91,14 @@ export async function runJob(jobId: string): Promise<void> {
     });
     console.log(`[worker] job ${job.id} (${job.type}) succeeded`);
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = publicErrorMessage(err);
+    const internal = internalErrorMessage(err);
     const nextRetryCount = job.retryCount + 1;
 
     if (job.retryCount < job.maxRetries) {
       const delay = retryDelayMs(nextRetryCount);
       console.warn(
-        `[worker] job ${job.id} (${job.type}) failed, retry ${nextRetryCount}/${job.maxRetries} in ${delay}ms: ${message}`
+        `[worker] job ${job.id} (${job.type}) failed, retry ${nextRetryCount}/${job.maxRetries} in ${delay}ms: ${internal}`
       );
 
       // 延迟后重新放回 pending（间隔递增），不阻塞当前 worker
@@ -96,7 +120,7 @@ export async function runJob(jobId: string): Promise<void> {
           completedAt: new Date(),
         },
       });
-      console.error(`[worker] job ${job.id} (${job.type}) failed permanently: ${message}`);
+      console.error(`[worker] job ${job.id} (${job.type}) failed permanently: ${internal}`);
     }
   }
 }

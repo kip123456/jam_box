@@ -17,7 +17,7 @@
 | 不符合 | 0 |
 | 无法验证（缺测试/运行证据） | 0 |
 
-**总体评价**：智能编曲 / 问答 / 修错主链路均已落地，异步队列、prompt 目录化管理、zod + 业务双层校验、降级文案、pass-through 响应包装等核心设计基本达标。整体判定为“符合 / 基本符合”。仅有两处保留为“部分符合”：**(1) LLM 生成非法数据时的错误信息与 debug 日志处理（§3.3）；(2) 原始 LLM 输出不泄露场景的通用错误文案与 debug 日志（§9.4）**，其余条款均符合或仅存在不影响能力的措辞级/实现级轻微差异。
+**总体评价**：智能编曲 / 问答 / 修错主链路均已落地，异步队列、prompt 目录化管理、zod + 业务双层校验、降级文案、pass-through 响应包装等核心设计基本达标。整体判定为“符合 / 基本符合”。本审计报告中保留两处“部分符合”：**(1) LLM 生成非法数据时的错误信息与 debug 日志处理（§3.3）；(2) 原始 LLM 输出不泄露场景的通用错误文案与 debug 日志（§9.4）**，其余条款均符合或仅存在不影响能力的措辞级/实现级轻微差异。这两处已于 2026-12-08 修复，详见文末 [§16 修复记录](#16-修复记录2026-12-08)。
 
 ## 状态图例
 
@@ -93,6 +93,7 @@
 - **⚠️ 偏差 1 — 错误信息粒度**：`throw new Error("LLM 生成结果未通过业务校验: ${errors.join('; ')}")` 会被 worker 原样写入 `Job.error`，前端通过 [pollJob](file:///c:/Users/10031/code/jam_box/frontend/src/store/ai.ts#L38-L52) 拿到 `job.error` 并直接展示，**逐条列举了业务校验细节**。规约 8.4 场景要求“返回给前端的是通用错误信息”。
 - **⚠️ 偏差 2 — debug 日志缺失**：规约要求“原始 LLM 输出仅记录到服务端 debug 日志（开发模式）”，实现代码注释写着“不打印 prompt 或 LLM 原始输出”，**未提供 debug 模式原始输出日志**。
 - **修复建议**：worker 侧 `Job.error` 只写通用文案（如“AI 生成数据不符合规范，请重试”），真实原因写入服务端日志（并区分 `NODE_ENV !== 'production'` 打印原始输出）。
+- **修复状态**：✅ 已修复（2026-12-08），详见文末 [§16 修复记录](#16-修复记录2026-12-08)
 
 ### 3.4 LLM 降级
 
@@ -229,6 +230,7 @@
 - **修复建议**：
   1. 增加 `AI_DEBUG_LOG_OUTPUT` 环境变量，`NODE_ENV !== 'production'` 时把 `result` 原始输出写入 `debug` 日志（仅本地文件 stdout）
   2. `Job.error` 统一存通用文案，前端展示“AI 生成数据不符合规范，请重试”；详细原因写服务端日志
+- **修复状态**：✅ 已修复（2026-12-08），详见文末 [§16 修复记录](#16-修复记录2026-12-08)
 
 ---
 
@@ -246,3 +248,119 @@
 - **代码证据**：[llm.ts](file:///c:/Users/10031/code/jam_box/backend/src/lib/llm.ts) 只解析 `choices[0].message.content`
 - **轻微偏差说明**：规约期望“后端架构预留白名单机制”“MVP 阶段白名单为空 → 拦截调用”。当前实现对上游返回的 `tool_calls` 会因 `content` 缺失而抛 `LLMOutputError("LLM 响应缺少 message.content")`，在效果上同样**拦截了任何工具调用**（不会被执行），只是错误语义与“不支持的工具调用”文案不同、白名单常量尚未显式声明。安全目标达成，仅实现形态与规约字面不完全对应。
 - **建议**：在 `ChatCompletionResponse` 增加 `tool_calls` 检测，新增 `backend/src/lib/mcp.ts` 声明 `ALLOWED_TOOLS: string[] = []`（MVP 空），命中非白名单即抛 `LLMError("不支持的工具调用")`。
+
+---
+
+## 16. 修复记录（2026-12-08）
+
+本记录仅追溯审计结论中 **§3.3 LLM 生成非法数据** 与 **§9.4 原始 LLM 输出不泄露** 两处「部分符合」问题的后续修复过程，不改变上文审计结论本身。
+
+### 16.1 问题回顾
+
+| 场景 | 原偏差 | 影响 |
+| --- | --- | --- |
+| §3.3 LLM 生成非法数据 | `throw new Error("LLM 生成结果未通过业务校验: ${errors.join('; ')}")` 被 worker 原样写入 `Job.error`，前端直接展示 | 业务校验规则细节外泄给前端，违背“返回通用错误信息” |
+| §3.3 LLM 生成非法数据 | 无 debug 模式原始输出日志，代码注释明确“不打印 prompt 或 LLM 原始输出” | 规约要求的“原始 LLM 输出仅记录到服务端 debug 日志（开发模式）”未实现 |
+| §9.4 原始 LLM 输出不泄露 | `Job.error` 含逐条校验明细（如“轨道1(x): pitch 300 超出 0-127”） | 内部规则细节外泄，非规约要求的“通用错误” |
+
+### 16.2 修复内容
+
+**1）新增具名错误类型** —— [llm.ts](file:///c:/Users/10031/code/jam_box/backend/src/lib/llm.ts#L36-L44)
+
+```ts
+export class AIValidationError extends Error {
+  constructor(
+    message = "AI 生成数据不符合规范，请重试",
+    readonly details: string[] = []
+  ) {
+    super(message);
+    this.name = "AIValidationError";
+  }
+}
+```
+
+- `message`：对外可见的通用文案
+- `details`：内部校验明细，仅用于服务端日志
+
+**2）handler 业务校验失败改为抛通用错误** —— [aiHandlers.ts](file:///c:/Users/10031/code/jam_box/backend/src/queues/handlers/aiHandlers.ts)
+
+- `composeHandler` / `fixHandler` 校验失败时：
+  - 明细通过 `console.warn` 写入服务端日志（含 roomId）
+  - 抛 `new AIValidationError()`，`message` 固定为“AI 生成数据不符合规范，请重试”
+
+**3）新增 debug 原始输出日志** —— [aiHandlers.ts](file:///c:/Users/10031/code/jam_box/backend/src/queues/handlers/aiHandlers.ts#L6-L20)
+
+```ts
+function isDebugMode(): boolean {
+  return process.env.NODE_ENV !== "production";
+}
+
+function debugLogRawOutput(tag: string, raw: unknown): void {
+  if (!isDebugMode()) return;
+  console.debug(`[${tag}] LLM 原始输出（仅调试可见）: ${JSON.stringify(raw)}`);
+}
+```
+
+- 仅在 `NODE_ENV !== 'production'` 时记录，不落库、不返回前端
+- `compose` / `fix` 两条链路在业务校验前调用
+
+**4）worker 出口统一脱敏** —— [worker.ts](file:///c:/Users/10031/code/jam_box/backend/src/queues/worker.ts#L14-L36)
+
+```ts
+function publicErrorMessage(err: unknown): string {
+  if (err instanceof AIValidationError) return "AI 生成数据不符合规范，请重试";
+  if (err instanceof LLMOutputError) return "AI 返回数据无法解析，请重试";
+  return err instanceof Error ? err.message : String(err);
+}
+
+function internalErrorMessage(err: unknown): string {
+  if (err instanceof AIValidationError && err.details.length > 0) {
+    return `${err.message}: ${err.details.join("; ")}`;
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+```
+
+- `Job.error` 只写 `publicErrorMessage`（重试与最终失败分支均是）
+- 重试/失败日志写 `internalErrorMessage`，保留完整原因便于排查
+
+### 16.3 修复后的行为对照
+
+| 输出通道 | 修复前 | 修复后 |
+| --- | --- | --- |
+| `Job.error`（前端 `pollJob` 展示） | 含逐条校验明细 | 统一为“AI 生成数据不符合规范，请重试” |
+| worker 重试日志 | 含明细 | 含完整明细（服务端） |
+| worker 最终失败日志 | 含明细 | 含完整明细（服务端） |
+| 原始 LLM 输出 | 任何环境均不打印 | 开发模式写 `console.debug`，生产模式不打印 |
+| LLM 输出解析失败 | `LLMOutputError` 原文落 `Job.error` | 收敛为“AI 返回数据无法解析，请重试” |
+
+### 16.4 新增/更新测试
+
+**[tests/unit/ai-handlers.test.ts](file:///c:/Users/10031/code/jam_box/tests/unit/ai-handlers.test.ts)**
+
+- 业务校验类用例断言改为通用文案 `"AI 生成数据不符合规范，请重试"`，并校验明细仅出现在 `console.warn`
+- 新增用例：
+  - `开发模式下把 LLM 原始输出写入 debug 日志`（`vi.stubEnv("NODE_ENV", "development")`，断言 `console.debug` 含 `"pitch":150`）
+  - `生产模式下不打印 LLM 原始输出`（`vi.stubEnv("NODE_ENV", "production")`，断言 `console.debug` 不含原始值）
+  - `AIValidationError 携带明细但不外泄`（`message` 为通用文案、`details` 保留内部原因）
+- `fixHandler` 校验失败用例同步改为断言 `AIValidationError` + `console.warn` 明细
+
+**[tests/api/ai-llm.test.ts](file:///c:/Users/10031/code/jam_box/tests/api/ai-llm.test.ts#L204-L210)**
+
+- 全链路失败用例断言 `error` 严格等于 `"AI 生成数据不符合规范，请重试"`
+- 断言 `error` 不含 `pitch` / `150` / ` ``` ` / `"tracks"` / `"pitch":150`
+
+**执行结果**：`npm test` —— 全部通过（`[test] 全部通过`）。
+
+### 16.5 修复后对应场景的实测状态
+
+| 场景 | 审计时状态 | 修复后状态 |
+| --- | --- | --- |
+| §3.3 LLM 生成非法数据 | ⚠️ 部分符合 | ✅ 符合 |
+| §9.4 原始 LLM 输出不泄露 | ⚠️ 部分符合 | ✅ 符合 |
+
+> 上表仅反映修复后的实际行为，审计原文中的结论与偏差描述予以保留，便于追溯变更。
+
+### 16.6 附带清理
+
+- 删除未被 Git 跟踪的空迁移目录 `backend/prisma/migrations/20261208000000_add_refresh_token`（缺少 `migration.sql`，导致 `prisma migrate deploy` 报 P3015，测试数据库无法初始化）。该目录不在版本控制内，删除不影响已提交内容。
