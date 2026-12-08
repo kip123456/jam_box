@@ -115,3 +115,59 @@
 - 处置建议（本轮不修改源码）：优先修复 1（越权泄露），其次 3（数据一致性），再修 2（错误契约）；修复后重跑 `.\test.ps1` 并以退出码 0 作为合并门槛。
 - 复测单条用例：`npx vitest run --config tests/vitest.config.ts tests/api/ai.test.ts -t "其他用户轮询他人编曲任务应返回 404，不应泄露任务内容"`。
 - 原始逐条记录（含每条用例的前置条件、期望、实测值、耗时）见 [reports/_run-raw.md](file:///c:/Users/10031/code/jam_box/reports/_run-raw.md)。
+
+---
+
+# 五、修复记录（review-01 复测）
+
+## 5.1 复测总览
+
+| 项目 | 修复前 | 修复后 |
+| --- | --- | --- |
+| 用例总数 | 381 | 381 |
+| 通过 | 377 | **381** |
+| 失败 | 4 | **0** |
+| 跳过 | 0 | 0 |
+| 退出码 | 1 | **0（全部通过）** |
+| 耗时 | 267.6s | 261.7s |
+| 复测命令 | — | `powershell -ExecutionPolicy Bypass -File .\test.ps1 --report_file reports/_run-raw-after-fix.md` |
+| 逐条明细 | `reports/_run-raw.md` | [reports/_run-raw-after-fix.md](file:///c:/Users/10031/code/jam_box/reports/_run-raw-after-fix.md) |
+
+## 5.2 四条红项的修复与复测判定
+
+| 编号 | 检查的内容 | 前置条件 | 期望 | 修复前实际 | 修复后实际 | 判定 |
+| --- | --- | --- | --- | --- | --- | --- |
+| API-106 | 越权访问（编曲任务归属） | A 提交 `ai-compose`；B 为另一登录用户 | 404 `{code:404,msg:'任务不存在',data:null}` | 200，返回他人任务详情 | 404，响应体与期望完全一致 | <span style="color:green">**绿（通过）**</span> |
+| API-107 | 越权访问（修复任务归属） | A 提交 `ai-fix`；B 为另一登录用户 | 404 `任务不存在` | 用例准备阶段 `TypeError: ... (reading 'jobId')` | 提交步骤断言 `status=200`，轮询返回 404 | <span style="color:green">**绿（通过）**</span> |
+| API-105 | 握手参数类型校验 | `auth.roomId = 123`（数字） | `connect_error` msg 为 `鉴权失败` | msg 为 `服务器内部错误` | msg 为 `鉴权失败` | <span style="color:green">**绿（通过）**</span> |
+| DB-10 | 事务边界（Yjs 回写原子性） | 轨道 2 音符，快照含 1 合法 + 1 非法 `instrumentType` | 整体回滚：name 仍为 `钢琴`、音符仍 2 条 | name 变为 `已改名的轨道`、音符被清空 | name 仍为 `钢琴`、音符仍 2 条、另一轨道保留 | <span style="color:green">**绿（通过）**</span> |
+
+## 5.3 代码改动明细
+
+| 文件 | 改动要点 | 对应缺陷 |
+| --- | --- | --- |
+| [client.ts](file:///c:/Users/10031/code/jam_box/backend/src/queues/client.ts#L24-L35) | 新增 `getOwnedJob(jobId, type, ownerId)`：任务不存在 / `type` 不匹配 / `payload.userId` 与当前用户不符，统一抛 404 `任务不存在`，不区分「无此任务」与「无权访问」，避免 jobId 探测 | API-106 / API-107 |
+| [ai.ts](file:///c:/Users/10031/code/jam_box/backend/src/routes/ai.ts#L53-L90) | `POST /ai/compose` 与 `POST /ai/fix` 在 payload 中写入 `userId`（发起人）；`GET /ai/compose/:jobId`、`GET /ai/fix/:jobId` 改用 `getOwnedJob(..., "ai-compose"/"ai-fix", req.user!.id)` | API-106 / API-107 |
+| [index.ts](file:///c:/Users/10031/code/jam_box/backend/src/socket/index.ts#L353-L369) | `parseHandshakeAuth` 将 `token` / `roomId` 收窄为 `unknown` 并强制 `typeof === "string"`，非法类型直接返回 `null` → 中间件返回 `鉴权失败`，不再把脏参数送进 Prisma 触发 `服务器内部错误` | API-105 |
+| [yjs.ts](file:///c:/Users/10031/code/jam_box/backend/src/lib/yjs.ts#L207-L257) | `persistYjsToRoom` 的「查/建轨道 + 清音符 + 建音符 + 删多余轨道」全部包进 `prisma.$transaction(async (tx) => ...)`，任一步失败整体回滚 | DB-10 |
+| [ai.test.ts](file:///c:/Users/10031/code/jam_box/tests/api/ai.test.ts#L219-L240) | API-107 用例自身的准备请求 `POST /ai/fix` 请求体不符合接口契约（缺 `tracks`、issue 缺 `type`/`suggestion`）导致被 Zod 拦成 400、`body.data` 为 null；改为复用 `FIX_TRACK` / `FIX_ISSUE` 并断言 `created.status === 200` | API-107（用例夹具修正） |
+
+> 说明：前 4 项为产品代码修复；第 5 项是**用例自身的夹具缺陷**——它在修复前就抛 `TypeError` 掩盖了真正的越权断言，修正后才能验证 `getOwnedJob` 的归属校验是否生效。断言（期望 404）本身未被放宽。
+
+## 5.4 回归验证过程
+
+按「先定向、后全量」执行，避免修复过程中反复全量跑：
+
+| 阶段 | 范围 | 结果 |
+| --- | --- | --- |
+| 类型检查 | `npx tsc --noEmit -p backend/tsconfig.json` | 退出码 0，无类型错误 |
+| 定向单测（第 1 轮） | 逐条 `-t` 跑 4 条红项 | API-106 / API-105 / DB-10 转绿；API-107 仍因用例夹具抛 `TypeError` |
+| 定向单测（第 2 轮） | 修正夹具后重跑 `tests/api/ai.test.ts` | 定位到 `POST /ai/fix` 返回 400 及具体 Zod 报错 |
+| 受影响文件回归 | `ai.test.ts` + `webrtc-signaling.test.ts` + `transaction.test.ts` + `export-share.test.ts` | 67 / 67 通过 |
+| 全量终验 | `.\test.ps1`（31 个文件） | **381 / 381 通过，退出码 0** |
+
+## 5.5 结论
+
+- 修复后全量 381 条用例零失败，此前 4 条红项全部转绿，且未引入任何回归（受影响文件与全量结果一致）。
+- 越权（API-106/107）采用「归属不符一律 404」策略，与既有 `/rooms/:roomId/export/job/:jobId` 的归属校验口径保持一致，既不泄露任务存在性，也不向调用方区分错误原因。
+- 四个缺陷的根因与修复点均已落实到具体代码行，后续若同类接口新增轮询入口，应复用 `getOwnedJob` 而非直接 `getJob`。

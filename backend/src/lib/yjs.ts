@@ -211,44 +211,48 @@ export async function persistYjsToRoom(roomId: string): Promise<number> {
   const snapshot = yjsToRestSnapshot(doc);
   if (snapshot.length === 0) return 0;
 
-  for (const track of snapshot) {
-    const existing = await prisma.track.findUnique({ where: { id: track.id } });
-    if (existing) {
-      await prisma.track.update({
-        where: { id: track.id },
-        data: { name: track.name, solo: track.solo, mute: track.mute },
-      });
-    } else {
-      await prisma.track.create({
-        data: {
-          id: track.id,
-          roomId,
-          name: track.name,
-          instrumentType: track.instrumentType as never,
-          color: track.color,
-          solo: track.solo,
-          mute: track.mute,
-          position: track.position,
-        },
-      });
-    }
-
-    await prisma.note.deleteMany({ where: { trackId: track.id } });
-    if (track.notes.length > 0) {
-      await prisma.note.createMany({
-        data: track.notes.map((note) => ({
-          trackId: track.id,
-          pitch: note.pitch,
-          startTimeTicks: note.startTimeTicks,
-          durationTicks: note.durationTicks,
-          velocity: note.velocity,
-        })),
-      });
-    }
-  }
-
   const keepIds = snapshot.map((track) => track.id);
-  await prisma.track.deleteMany({ where: { roomId, id: { notIn: keepIds } } });
+
+  // 所有轨道/音符的写入放在同一事务内，中途失败整体回滚，不留半成品
+  await prisma.$transaction(async (tx) => {
+    for (const track of snapshot) {
+      const existing = await tx.track.findUnique({ where: { id: track.id } });
+      if (existing) {
+        await tx.track.update({
+          where: { id: track.id },
+          data: { name: track.name, solo: track.solo, mute: track.mute },
+        });
+      } else {
+        await tx.track.create({
+          data: {
+            id: track.id,
+            roomId,
+            name: track.name,
+            instrumentType: track.instrumentType as never,
+            color: track.color,
+            solo: track.solo,
+            mute: track.mute,
+            position: track.position,
+          },
+        });
+      }
+
+      await tx.note.deleteMany({ where: { trackId: track.id } });
+      if (track.notes.length > 0) {
+        await tx.note.createMany({
+          data: track.notes.map((note) => ({
+            trackId: track.id,
+            pitch: note.pitch,
+            startTimeTicks: note.startTimeTicks,
+            durationTicks: note.durationTicks,
+            velocity: note.velocity,
+          })),
+        });
+      }
+    }
+
+    await tx.track.deleteMany({ where: { roomId, id: { notIn: keepIds } } });
+  });
 
   console.log(`[yjs] persisted room ${roomId} to SQLite: ${snapshot.length} track(s)`);
   return snapshot.length;

@@ -224,16 +224,9 @@ describe("GET /api/v1/ai/compose/:jobId 轮询编曲任务", () => {
     const created = await request
       .post(`${BASE}/fix`)
       .set(auth(player.token))
-      .send({
-        roomId,
-        issues: [
-          {
-            code: "pitch-out-of-range",
-            trackName: "Piano 1",
-            message: "音高超出范围",
-          },
-        ],
-      });
+      .send({ roomId, tracks: [FIX_TRACK], issues: [FIX_ISSUE] });
+
+    expect(created.status).toBe(200);
 
     const res = await request
       .get(`${BASE}/fix/${created.body.data.jobId}`)

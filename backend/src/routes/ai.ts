@@ -4,7 +4,7 @@ import { BusinessError } from "../lib/errors";
 import { search } from "../lib/knowledge-base";
 import { getProvider, LLMError, LLMOutputError } from "../lib/llm";
 import { render } from "../lib/prompts";
-import { getJob, submitJob } from "../queues/client";
+import { getOwnedJob, submitJob } from "../queues/client";
 import {
   aiJobIdSchema,
   askSchema,
@@ -56,6 +56,7 @@ router.post("/compose", async (req: Request, res: Response, next: NextFunction) 
       existingTracksContext,
       bpm: input.bpm,
       roomId: room.id,
+      userId: req.user!.id,
     });
     res.json({ jobId: job.id });
   } catch (err) {
@@ -67,7 +68,7 @@ router.post("/compose", async (req: Request, res: Response, next: NextFunction) 
 router.get("/compose/:jobId", async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { jobId } = aiJobIdSchema.parse(req.params);
-    res.json(await getJob(jobId));
+    res.json(await getOwnedJob(jobId, "ai-compose", req.user!.id));
   } catch (err) {
     next(err);
   }
@@ -227,6 +228,7 @@ router.post("/fix", async (req: Request, res: Response, next: NextFunction) => {
       roomId: room.id,
       tracks: input.tracks,
       issues,
+      userId: req.user!.id,
     });
     res.json({ jobId: job.id });
   } catch (err) {
@@ -238,7 +240,7 @@ router.post("/fix", async (req: Request, res: Response, next: NextFunction) => {
 router.get("/fix/:jobId", async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { jobId } = aiJobIdSchema.parse(req.params);
-    res.json(await getJob(jobId));
+    res.json(await getOwnedJob(jobId, "ai-fix", req.user!.id));
   } catch (err) {
     next(err);
   }

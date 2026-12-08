@@ -352,9 +352,11 @@ export function setupSocketIO(io: Server): void {
  */
 async function parseHandshakeAuth(handshake: any): Promise<Omit<CollabSocketAuth, "username"> | null> {
   const auth = handshake.auth ?? handshake.query ?? {};
-  const token: string | undefined = auth.token;
-  const roomId: string | undefined = auth.roomId;
+  const token: unknown = auth.token;
+  const roomId: unknown = auth.roomId;
 
+  // token / roomId 必须是字符串，类型非法一律按鉴权失败处理，避免脏参数落到数据库查询
+  if (typeof token !== "string" || typeof roomId !== "string") return null;
   if (!token || !roomId) return null;
 
   try {

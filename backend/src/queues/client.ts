@@ -20,3 +20,16 @@ export async function getJob(jobId: string) {
   }
   return job;
 }
+
+/**
+ * 按 id 查询带归属校验的任务：任务不存在、类型不匹配或发起人不是当前用户时，
+ * 统一抛出 404「任务不存在」，避免通过 jobId 探测他人任务是否存在。
+ */
+export async function getOwnedJob(jobId: string, type: string, ownerId: string) {
+  const job = await prisma.job.findUnique({ where: { id: jobId } });
+  const payload = job?.payload as { userId?: string } | null;
+  if (!job || job.type !== type || payload?.userId !== ownerId) {
+    throw new BusinessError("任务不存在", 404);
+  }
+  return job;
+}
