@@ -1,7 +1,7 @@
 # 项目报告 · 合奏盒子
 
 - 项目：合奏盒子（jam_box）——实时在线合奏、协同编曲的 AI 增强平台
-- 成员与分工：kip123456（规约与变更管理、初始化与合并——提交集中在 `openspec/changes/archive/` 与各特性分支的 merge commit，记录见 `openspec/specs/`）、haha（后端、AI、测试与审计——提交集中在 `backend/src/`、`tests/`、`reports/`、`benchs/`）
+- 成员与分工：蒲明淏规约与变更管理、实现、测试与审计
 - 仓库地址：`https://github.com/kip123456/jam_box.git`
 - 演示视频下载地址：`https://disk.pku.edu.cn/link/AABF9EC644257146DF91E9FF69B324CE66`
 - 使用的 Harness：Trae IDE（模型 Kimi-K2.6，规则见 `.trae/rules/`）
