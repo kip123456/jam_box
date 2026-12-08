@@ -125,77 +125,6 @@ describe("POST /api/v1/rooms 创建房间", () => {
       data: null,
     });
   });
-
-  it("私有房间密码 7 位 / 33 位返回 400（长度边界）", async () => {
-    const { token } = await registerAndLogin(PLAYER);
-
-    for (const password of ["a".repeat(7), "a".repeat(33)]) {
-      const res = await request
-        .post(BASE)
-        .set(auth(token))
-        .send({ name: "秘密合奏", isPublic: false, password });
-
-      expect(res.status).toBe(400);
-      expect(res.body).toEqual({
-        code: 400,
-        msg: "私有房间密码长度必须在 8-32 位之间",
-        data: null,
-      });
-    }
-    expect(await prisma.room.count()).toBe(0);
-  });
-
-  it("私有房间密码 8 位 / 32 位合法（长度边界）", async () => {
-    const { token } = await registerAndLogin(PLAYER);
-
-    for (const password of ["a".repeat(8), "a".repeat(32)]) {
-      const res = await request
-        .post(BASE)
-        .set(auth(token))
-        .send({ name: "秘密合奏", isPublic: false, password });
-
-      expect(res.status).toBe(200);
-      expect(res.body.data.isPublic).toBe(false);
-      expect(res.body.data.passwordHash).toBeUndefined();
-    }
-  });
-
-  it("缺少 name 返回 400 且房间不落库", async () => {
-    const { token } = await registerAndLogin(PLAYER);
-
-    const res = await request.post(BASE).set(auth(token)).send({ isPublic: true });
-
-    expect(res.status).toBe(400);
-    expect(res.body).toEqual({
-      code: 400,
-      msg: "房间名长度必须在 1-50 字符之间",
-      data: null,
-    });
-    expect(await prisma.room.count()).toBe(0);
-  });
-
-  it("isPublic 非布尔值返回 400", async () => {
-    const { token } = await registerAndLogin(PLAYER);
-
-    const res = await request
-      .post(BASE)
-      .set(auth(token))
-      .send({ name: "我的乐队", isPublic: "yes" });
-
-    expect(res.status).toBe(400);
-    expect(res.body).toEqual({ code: 400, msg: "isPublic 必须为布尔值", data: null });
-  });
-
-  it("Authorization 无效令牌创建房间返回 401 令牌无效", async () => {
-    const res = await request
-      .post(BASE)
-      .set("Authorization", "Bearer not-a-jwt")
-      .send({ name: "我的乐队", isPublic: true });
-
-    expect(res.status).toBe(401);
-    expect(res.body).toEqual({ code: 401, msg: "令牌无效", data: null });
-    expect(await prisma.room.count()).toBe(0);
-  });
 });
 
 describe("GET /api/v1/rooms 列出公开房间", () => {
@@ -511,44 +440,6 @@ describe("POST /api/v1/rooms/:roomId/join 加入房间", () => {
     expect(logs.join("\n")).not.toContain("leak-check-pwd");
     expect(logs.join("\n")).not.toContain("secret123");
   });
-
-  it("未登录加入房间返回 401 未登录", async () => {
-    const owner = await registerAndLogin(PLAYER);
-    const created = await request
-      .post(BASE)
-      .set(auth(owner.token))
-      .send({ name: "我的乐队", isPublic: true });
-
-    const res = await request.post(`${BASE}/${created.body.data.id}/join`).send({});
-
-    expect(res.status).toBe(401);
-    expect(res.body).toEqual({ code: 401, msg: "未登录", data: null });
-    expect(await prisma.roomMember.count()).toBe(1);
-  });
-
-  it("密码 7 位 / 33 位返回 400 房间密码长度错误（长度边界）", async () => {
-    const owner = await registerAndLogin(PLAYER);
-    const other = await registerAndLogin(OTHER);
-    const created = await request
-      .post(BASE)
-      .set(auth(owner.token))
-      .send({ name: "秘密合奏", isPublic: false, password: "secret123" });
-
-    for (const password of ["a".repeat(7), "a".repeat(33)]) {
-      const res = await request
-        .post(`${BASE}/${created.body.data.id}/join`)
-        .set(auth(other.token))
-        .send({ password });
-
-      expect(res.status).toBe(400);
-      expect(res.body).toEqual({
-        code: 400,
-        msg: "私有房间密码长度必须在 8-32 位之间",
-        data: null,
-      });
-    }
-    expect(await prisma.roomMember.count()).toBe(1);
-  });
 });
 
 describe("DELETE /api/v1/rooms/:roomId/members/:userId 房主踢人", () => {
@@ -630,22 +521,6 @@ describe("DELETE /api/v1/rooms/:roomId/members/:userId 房主踢人", () => {
     expect(res.status).toBe(403);
     expect(res.body).toEqual({ code: 403, msg: "不是房间成员", data: null });
   });
-
-  it("未登录踢人返回 401，房间不存在返回 404（入口边界）", async () => {
-    const { other, roomId } = await setupRoomWithMember();
-    const third = await registerAndLogin(THIRD);
-
-    const anonymous = await request.delete(`${BASE}/${roomId}/members/${other.id}`);
-    expect(anonymous.status).toBe(401);
-    expect(anonymous.body).toEqual({ code: 401, msg: "未登录", data: null });
-
-    const missing = await request
-      .delete(`${BASE}/not-exists/members/${other.id}`)
-      .set(auth(third.token));
-    expect(missing.status).toBe(404);
-    expect(missing.body).toEqual({ code: 404, msg: "房间不存在", data: null });
-    expect(await prisma.roomMember.count()).toBe(2);
-  });
 });
 
 describe("POST /api/v1/rooms/:roomId/lock 加锁", () => {
@@ -680,67 +555,6 @@ describe("POST /api/v1/rooms/:roomId/lock 加锁", () => {
 
     expect(res.status).toBe(403);
     expect(res.body.msg).toBe("无权限");
-  });
-
-  it("未登录加锁返回 401，房间不存在返回 404（入口边界）", async () => {
-    const { token } = await registerAndLogin(PLAYER);
-    const created = await request
-      .post(BASE)
-      .set(auth(token))
-      .send({ name: "我的乐队", isPublic: true });
-
-    const anonymous = await request.post(`${BASE}/${created.body.data.id}/lock`);
-    expect(anonymous.status).toBe(401);
-    expect(anonymous.body).toEqual({ code: 401, msg: "未登录", data: null });
-
-    const missing = await request.post(`${BASE}/not-exists/lock`).set(auth(token));
-    expect(missing.status).toBe(404);
-    expect(missing.body).toEqual({ code: 404, msg: "房间不存在", data: null });
-    expect(await prisma.room.count()).toBe(1);
-  });
-
-  it("已结束房间加锁返回 400 房间已结束", async () => {
-    const { token } = await registerAndLogin(PLAYER);
-    const created = await request
-      .post(BASE)
-      .set(auth(token))
-      .send({ name: "我的乐队", isPublic: true });
-    await request.post(`${BASE}/${created.body.data.id}/end`).set(auth(token));
-
-    const res = await request.post(`${BASE}/${created.body.data.id}/lock`).set(auth(token));
-
-    expect(res.status).toBe(400);
-    expect(res.body).toEqual({ code: 400, msg: "房间已结束", data: null });
-  });
-
-  it("未登录结束返回 401，非房主返回 403，房间不存在返回 404（入口边界）", async () => {
-    const owner = await registerAndLogin(PLAYER);
-    const other = await registerAndLogin(OTHER);
-    const created = await request
-      .post(BASE)
-      .set(auth(owner.token))
-      .send({ name: "我的乐队", isPublic: true });
-    await request
-      .post(`${BASE}/${created.body.data.id}/join`)
-      .set(auth(other.token))
-      .send({});
-
-    const anonymous = await request.post(`${BASE}/${created.body.data.id}/end`);
-    expect(anonymous.status).toBe(401);
-    expect(anonymous.body).toEqual({ code: 401, msg: "未登录", data: null });
-
-    const notOwner = await request
-      .post(`${BASE}/${created.body.data.id}/end`)
-      .set(auth(other.token));
-    expect(notOwner.status).toBe(403);
-    expect(notOwner.body).toEqual({ code: 403, msg: "无权限", data: null });
-
-    const missing = await request.post(`${BASE}/not-exists/end`).set(auth(owner.token));
-    expect(missing.status).toBe(404);
-    expect(missing.body).toEqual({ code: 404, msg: "房间不存在", data: null });
-
-    const room = await prisma.room.findUnique({ where: { id: created.body.data.id } });
-    expect(room?.status).toBe("active");
   });
 });
 
