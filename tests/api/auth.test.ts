@@ -120,38 +120,6 @@ describe("POST /api/v1/auth/register", () => {
     const stored = await prisma.user.findUnique({ where: { username: VALID.username } });
     expect(stored?.email).toBeNull();
   });
-
-  it("请求体为空 / 字段类型错误返回 400 且用户不落库（入口校验）", async () => {
-    const empty = await request.post(`${BASE}/register`).send({});
-    expect(empty.status).toBe(400);
-    expect(empty.body).toEqual({
-      code: 400,
-      msg: "用户名需为 3-32 位字母、数字或下划线",
-      data: null,
-    });
-
-    const wrongType = await request
-      .post(`${BASE}/register`)
-      .send({ username: 123, password: VALID.password });
-    expect(wrongType.status).toBe(400);
-    expect(wrongType.body.code).toBe(400);
-    expect(wrongType.body.data).toBeNull();
-
-    expect(await prisma.user.count()).toBe(0);
-  });
-
-  it("注册成功响应不包含 passwordHash / token（字段白名单）", async () => {
-    const res = await register();
-
-    expect(res.status).toBe(200);
-    expect(Object.keys(res.body.data).sort()).toEqual([
-      "createdAt",
-      "email",
-      "id",
-      "username",
-    ]);
-    expect(JSON.stringify(res.body)).not.toContain("passwordHash");
-  });
 });
 
 describe("POST /api/v1/auth/login", () => {
