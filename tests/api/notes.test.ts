@@ -164,6 +164,39 @@ describe("POST /api/v1/tracks/:trackId/notes 创建音符", () => {
     expect(missing.status).toBe(404);
     expect(missing.body.msg).toBe("轨道不存在");
   });
+
+  it("缺少必填字段 / 类型错误返回 400 且消息与 spec 一致", async () => {
+    const { owner, notesUrl } = await setupTrack();
+
+    const cases: Array<{ body: Record<string, unknown>; msg: string }> = [
+      { body: { startTimeTicks: 0, durationTicks: 480 }, msg: "音高必须在 0-127 之间" },
+      { body: { pitch: 60, durationTicks: 480 }, msg: "开始时间必须 ≥ 0" },
+      { body: { pitch: 60, startTimeTicks: 0 }, msg: "音符时长至少 480 ticks" },
+      { body: { pitch: "60", startTimeTicks: 0, durationTicks: 480 }, msg: "音高必须在 0-127 之间" },
+      { body: { pitch: 60.5, startTimeTicks: 0, durationTicks: 480 }, msg: "音高必须是整数" },
+      { body: { pitch: 60, startTimeTicks: 1.5, durationTicks: 480 }, msg: "开始时间必须是整数" },
+      { body: { pitch: 60, startTimeTicks: 0, durationTicks: 480.5 }, msg: "音符时长必须是整数" },
+      { body: { pitch: 60, startTimeTicks: 0, durationTicks: 480, velocity: -1 }, msg: "力度必须在 0-127 之间" },
+    ];
+
+    for (const { body, msg } of cases) {
+      const res = await request.post(notesUrl).set(auth(owner.token)).send(body);
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ code: 400, msg, data: null });
+    }
+
+    expect(await prisma.note.count()).toBe(0);
+  });
+
+  it("请求体为空时返回 400 而非 500", async () => {
+    const { owner, notesUrl } = await setupTrack();
+
+    const res = await request.post(notesUrl).set(auth(owner.token)).send({});
+
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({ code: 400, data: null });
+    expect(await prisma.note.count()).toBe(0);
+  });
 });
 
 describe("批量音符接口", () => {

@@ -246,4 +246,34 @@ describe("WebRTC 信令", () => {
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(malformedReceived).toBe(false);
   });
+
+  it("握手参数缺失 / 类型非法 / 伪造 JWT 均被拒绝建立连接", async () => {
+    const alice = await registerAndLogin("vr_alice4");
+    const roomId = await createRoom(alice.token, "握手校验房间");
+
+    await expect(connectSocket(port, {})).rejects.toThrow("鉴权失败");
+    await expect(
+      connectSocket(port, { token: alice.token })
+    ).rejects.toThrow("鉴权失败");
+    await expect(
+      connectSocket(port, { token: "Bearer fake.jwt.token", roomId })
+    ).rejects.toThrow("鉴权失败");
+    await expect(
+      connectSocket(port, { token: alice.token, roomId: "not-exists-room" })
+    ).rejects.toThrow("不是该房间成员");
+  });
+
+  // BUG：握手只校验 roomId 非空，未校验类型。roomId 传非字符串值（如数字）时
+  // parseHandshakeAuth 放行，随后 Prisma 查询抛 PrismaClientValidationError，
+  // 中间件兜底后向客户端返回 connect_error: "服务器内部错误"——
+  // 前端可用一个类型错误的入参触发服务端 500，且内部错误信息泄露给客户端。
+  // 修复：在 parseHandshakeAuth 中对 token / roomId 做 typeof 字符串校验，
+  // 非法时返回 null 走「鉴权失败」分支。
+  it("[BUG] roomId 类型非法时应返回「鉴权失败」，不应暴露服务器内部错误", async () => {
+    const alice = await registerAndLogin("vr_alice5");
+
+    await expect(
+      connectSocket(port, { token: alice.token, roomId: 123 as unknown as string })
+    ).rejects.toThrow("鉴权失败");
+  });
 });

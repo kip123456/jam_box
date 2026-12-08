@@ -292,6 +292,20 @@ describe("GET /shared/:token 公开分享页", () => {
     const res = await request.get(`/shared/${token}`);
     expect(res.status).toBe(404);
   });
+
+  it("房间名含 HTML 特殊字符时分享页做转义，不产生可执行标签", async () => {
+    const owner = await registerAndLogin(OWNER);
+    const room = await createRoom(owner.token, `<img src=x onerror="alert(1)">`);
+    await endRoom(owner.token, room.id);
+
+    const created = await request.post(`${BASE}/${room.id}/share`).set(auth(owner.token));
+    const token = created.body.data.shareUrl.replace("/shared/", "");
+    const res = await request.get(`/shared/${token}`);
+
+    expect(res.status).toBe(200);
+    expect(res.text).not.toContain(`<img src=x onerror="alert(1)">`);
+    expect(res.text).toContain("&lt;img");
+  });
 });
 
 describe("GET /exports 静态目录", () => {
