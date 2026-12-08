@@ -16,6 +16,10 @@ vi.mock("../../backend/src/lib/llm", async (importOriginal) => {
 });
 
 import { composeHandler, fixHandler } from "../../backend/src/queues/handlers/aiHandlers";
+import { AIValidationError } from "../../backend/src/lib/llm";
+
+let consoleWarnSpy: ReturnType<typeof vi.spyOn>;
+let consoleDebugSpy: ReturnType<typeof vi.spyOn>;
 
 const COMPOSE_PAYLOAD = {
   instruction: "加一段鼓点",
@@ -71,6 +75,8 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
+  consoleWarnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  consoleDebugSpy = vi.spyOn(console, "debug").mockImplementation(() => undefined);
   mocks.generate.mockReset();
   mocks.generateJSON.mockReset();
   mocks.getProvider.mockReset();
@@ -101,57 +107,74 @@ describe("composeHandler 业务校验", () => {
     expect(messages[1]).toEqual({ role: "user", content: "加一段鼓点" });
   });
 
-  it("pitch=150 被拦截，错误含校验摘要且不含原始 JSON 输出", async () => {
+  it("pitch=150 被拦截，抛通用文案且不含原始 JSON 输出", async () => {
     mocks.generateJSON.mockResolvedValue(trackWith({ pitch: 150 }));
 
     const err = await composeHandler(COMPOSE_PAYLOAD).catch((e: unknown) => e);
 
-    expect(err).toBeInstanceOf(Error);
+    expect(err).toBeInstanceOf(AIValidationError);
     const message = (err as Error).message;
-    expect(message).toContain("业务校验");
-    expect(message).toContain("pitch 150 超出 0-127");
-    expect(message).toContain("AI Piano");
+    expect(message).toBe("AI 生成数据不符合规范，请重试");
+    expect(message).not.toContain("pitch");
+    expect(message).not.toContain("AI Piano");
     expect(message).not.toContain("```");
     expect(message).not.toContain('"tracks"');
     expect(message).not.toContain('"pitch":150');
+    // 校验明细只进服务端日志
+    expect(consoleWarnSpy.mock.calls.flat().join(" ")).toContain("pitch 150 超出 0-127");
   });
 
   it("durationTicks=240 被拦截", async () => {
     mocks.generateJSON.mockResolvedValue(trackWith({ durationTicks: 240 }));
 
-    await expect(composeHandler(COMPOSE_PAYLOAD)).rejects.toThrow(
-      "durationTicks 240 小于最小值 480"
-    );
+    await expect(composeHandler(COMPOSE_PAYLOAD)).rejects.toThrow("AI 生成数据不符合规范，请重试");
+    expect(consoleWarnSpy.mock.calls.flat().join(" ")).toContain("durationTicks 240 小于最小值 480");
   });
 
   it("velocity=200 被拦截", async () => {
     mocks.generateJSON.mockResolvedValue(trackWith({ velocity: 200 }));
 
-    await expect(composeHandler(COMPOSE_PAYLOAD)).rejects.toThrow("velocity 200 超出 0-127");
+    await expect(composeHandler(COMPOSE_PAYLOAD)).rejects.toThrow("AI 生成数据不符合规范，请重试");
   });
 
   it("startTimeTicks 为负数被拦截", async () => {
     mocks.generateJSON.mockResolvedValue(trackWith({ startTimeTicks: -480 }));
 
-    await expect(composeHandler(COMPOSE_PAYLOAD)).rejects.toThrow(
-      "startTimeTicks -480 不能为负数"
-    );
+    await expect(composeHandler(COMPOSE_PAYLOAD)).rejects.toThrow("AI 生成数据不符合规范，请重试");
   });
 
   it("instrumentType 不在枚举内被拦截", async () => {
     mocks.generateJSON.mockResolvedValue(trackWith({}, { instrumentType: "violin" }));
 
-    await expect(composeHandler(COMPOSE_PAYLOAD)).rejects.toThrow(
-      'instrumentType "violin" 不在允许枚举内'
-    );
+    await expect(composeHandler(COMPOSE_PAYLOAD)).rejects.toThrow("AI 生成数据不符合规范，请重试");
   });
 
   it("color 非十六进制被拦截", async () => {
     mocks.generateJSON.mockResolvedValue(trackWith({}, { color: "blue" }));
 
-    await expect(composeHandler(COMPOSE_PAYLOAD)).rejects.toThrow(
-      'color "blue" 不是合法的十六进制颜色'
-    );
+    await expect(composeHandler(COMPOSE_PAYLOAD)).rejects.toThrow("AI 生成数据不符合规范，请重试");
+  });
+
+  it("开发模式下把 LLM 原始输出写入 debug 日志", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    mocks.generateJSON.mockResolvedValue(trackWith({ pitch: 150 }));
+
+    await composeHandler(COMPOSE_PAYLOAD).catch(() => undefined);
+
+    const debugOutput = consoleDebugSpy.mock.calls.flat().join(" ");
+    expect(debugOutput).toContain("ai-compose");
+    expect(debugOutput).toContain('"pitch":150');
+    vi.unstubAllEnvs();
+  });
+
+  it("生产模式下不打印 LLM 原始输出", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    mocks.generateJSON.mockResolvedValue(trackWith({ pitch: 150 }));
+
+    await composeHandler(COMPOSE_PAYLOAD).catch(() => undefined);
+
+    expect(consoleDebugSpy.mock.calls.flat().join(" ")).not.toContain("150");
+    vi.unstubAllEnvs();
   });
 });
 
@@ -201,9 +224,20 @@ describe("fixHandler 业务校验", () => {
 
     const err = await fixHandler(FIX_PAYLOAD).catch((e: unknown) => e);
 
-    expect(err).toBeInstanceOf(Error);
-    const message = (err as Error).message;
-    expect(message).toContain("修复结果未通过业务校验");
-    expect(message).toContain("velocity 200 超出 0-127");
+    expect(err).toBeInstanceOf(AIValidationError);
+    expect((err as Error).message).toBe("AI 生成数据不符合规范，请重试");
+    expect(consoleWarnSpy.mock.calls.flat().join(" ")).toContain("velocity 200 超出 0-127");
+  });
+});
+
+describe("AIValidationError 携带明细但不外泄", () => {
+  it("details 保留内部校验原因，message 为通用文案", () => {
+    const err = new AIValidationError("AI 生成数据不符合规范，请重试", [
+      "轨道1(AI Piano) 音符1: pitch 150 超出 0-127",
+    ]);
+
+    expect(err.name).toBe("AIValidationError");
+    expect(err.message).toBe("AI 生成数据不符合规范，请重试");
+    expect(err.details.join("; ")).toContain("pitch 150");
   });
 });

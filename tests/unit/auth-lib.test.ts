@@ -7,6 +7,7 @@ import {
   signRefreshToken,
   verifyToken,
 } from "../../backend/src/lib/auth";
+import { config } from "../../backend/src/utils/env";
 
 function decode(token: string): Record<string, unknown> {
   return jwt.decode(token) as Record<string, unknown>;
@@ -69,5 +70,22 @@ describe("JWT 签发与校验", () => {
     });
 
     expect(() => verifyToken(expired)).toThrow(jwt.TokenExpiredError);
+  });
+
+  it("仅接受 HS256 签名，alg=none 或无签名 token 判为无效", () => {
+    const unsigned = jwt.sign({ sub: "user-1", type: "access" }, "", {
+      algorithm: "none",
+    });
+
+    expect(() => verifyToken(unsigned)).toThrow(jwt.JsonWebTokenError);
+  });
+
+  it("仅接受 HS256 签名，HS512 等其他算法判为无效", () => {
+    const hs512 = jwt.sign({ sub: "user-1", type: "access" }, config.jwtSecret, {
+      algorithm: "HS512",
+      expiresIn: "15m",
+    });
+
+    expect(() => verifyToken(hs512)).toThrow(jwt.JsonWebTokenError);
   });
 });
